@@ -4,15 +4,184 @@ using System.Threading;
 
 namespace WinPanel
 {
-    // Windows autostart entry management (HKCU ...\Run).
+    // Windows autostart entry management.
+    // Uses Task Scheduler (LogonTrigger without delay) so Windows starts the app
+    // immediately on logon, bypassing Explorer's ~10s Run-key startup delay.
+    // Falls back to HKCU ...\Run if Task Scheduler is unavailable.
     public static class AutoStart
     {
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string ValueName = "Tilettes";
-        // Registry value written by the builds before the rename.
+        // Registry value / task name written by the builds before the rename.
         private const string LegacyValueName = "WinPanel";
 
+        private const int TaskTriggerLogon = 9;
+        private const int TaskActionExec = 0;
+        private const int TaskCreateOrUpdate = 6;
+        private const int TaskLogonInteractiveToken = 3;
+        private const int TaskRunLevelLua = 0;
+        private const int TaskInstancesIgnoreNew = 2;
+
         public static void Apply(bool enabled, bool minimized)
+        {
+            try
+            {
+                if (ApplyScheduledTask(enabled, minimized))
+                {
+                    RemoveRegistryRun();
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("AutoStart TaskScheduler failed, falling back to Run key", ex);
+            }
+
+            ApplyRegistryRun(enabled, minimized);
+        }
+
+        private static bool ApplyScheduledTask(bool enabled, bool minimized)
+        {
+            Type serviceType = Type.GetTypeFromProgID("Schedule.Service");
+            if (serviceType == null) return false;
+
+            dynamic service = Activator.CreateInstance(serviceType);
+            try
+            {
+                service.Connect();
+                dynamic folder = service.GetFolder("\\");
+
+                DeleteTaskIfExists(folder, LegacyValueName);
+                if (!enabled)
+                {
+                    DeleteTaskIfExists(folder, ValueName);
+                    return true;
+                }
+
+                string exe = System.Windows.Forms.Application.ExecutablePath;
+                string args = minimized ? "--minimized" : "";
+                string workDir = System.IO.Path.GetDirectoryName(exe) ?? "";
+                string userId = GetCurrentUserName();
+
+                if (IsTaskUpToDate(folder, ValueName, exe, args, workDir, userId))
+                    return true;
+
+                dynamic td = service.NewTask(0);
+                td.RegistrationInfo.Description = "Tilettes immediate autostart";
+
+                if (!string.IsNullOrEmpty(userId))
+                    td.Principal.UserId = userId;
+                td.Principal.LogonType = TaskLogonInteractiveToken;
+                td.Principal.RunLevel = TaskRunLevelLua;
+
+                td.Settings.Enabled = true;
+                td.Settings.DisallowStartIfOnBatteries = false;
+                td.Settings.StopIfGoingOnBatteries = false;
+                td.Settings.ExecutionTimeLimit = "PT0S";
+                td.Settings.StartWhenAvailable = true;
+                td.Settings.AllowDemandStart = true;
+                td.Settings.MultipleInstances = TaskInstancesIgnoreNew;
+                td.Settings.Hidden = false;
+
+                dynamic trigger = td.Triggers.Create(TaskTriggerLogon);
+                trigger.Enabled = true;
+                if (!string.IsNullOrEmpty(userId))
+                    trigger.UserId = userId;
+
+                dynamic action = td.Actions.Create(TaskActionExec);
+                action.Path = exe;
+                action.Arguments = args;
+                action.WorkingDirectory = workDir;
+
+                folder.RegisterTaskDefinition(
+                    ValueName,
+                    td,
+                    TaskCreateOrUpdate,
+                    null,
+                    null,
+                    TaskLogonInteractiveToken,
+                    null);
+                return true;
+            }
+            finally
+            {
+                try { Marshal.FinalReleaseComObject(service); } catch { }
+            }
+        }
+
+        private static bool IsTaskUpToDate(dynamic folder, string taskName, string exe, string args, string workDir, string userId)
+        {
+            try
+            {
+                dynamic task = folder.GetTask(taskName);
+                if (task == null || !(bool)task.Enabled) return false;
+
+                dynamic def = task.Definition;
+                if ((int)def.Triggers.Count != 1 || (int)def.Actions.Count != 1) return false;
+
+                dynamic trigger = def.Triggers[1];
+                if ((int)trigger.Type != TaskTriggerLogon || !(bool)trigger.Enabled) return false;
+                string delay = (string)trigger.Delay;
+                if (!string.IsNullOrEmpty(delay)) return false;
+                string trigUser = (string)(trigger.UserId ?? "");
+                if (!string.IsNullOrEmpty(userId) && !string.Equals(trigUser, userId, StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                dynamic settings = def.Settings;
+                if ((bool)settings.DisallowStartIfOnBatteries || (bool)settings.StopIfGoingOnBatteries) return false;
+                if (!string.Equals((string)(settings.ExecutionTimeLimit ?? ""), "PT0S", StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                dynamic action = def.Actions[1];
+                if ((int)action.Type != TaskActionExec) return false;
+                if (!string.Equals((string)(action.Path ?? ""), exe, StringComparison.OrdinalIgnoreCase)) return false;
+                if (!string.Equals((string)(action.Arguments ?? ""), args, StringComparison.Ordinal)) return false;
+                if (!string.Equals((string)(action.WorkingDirectory ?? ""), workDir, StringComparison.OrdinalIgnoreCase)) return false;
+
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void DeleteTaskIfExists(dynamic folder, string taskName)
+        {
+            try { folder.DeleteTask(taskName, 0); }
+            catch { }
+        }
+
+        private static string GetCurrentUserName()
+        {
+            try
+            {
+                using (var id = System.Security.Principal.WindowsIdentity.GetCurrent())
+                    return id != null ? id.Name : "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static void RemoveRegistryRun()
+        {
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey, true))
+                {
+                    if (key == null) return;
+                    if (Array.IndexOf(key.GetValueNames(), LegacyValueName) >= 0)
+                        key.DeleteValue(LegacyValueName, false);
+                    if (Array.IndexOf(key.GetValueNames(), ValueName) >= 0)
+                        key.DeleteValue(ValueName, false);
+                }
+            }
+            catch { }
+        }
+
+        private static void ApplyRegistryRun(bool enabled, bool minimized)
         {
             try
             {
