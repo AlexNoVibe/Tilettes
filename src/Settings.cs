@@ -103,6 +103,8 @@ namespace WinPanel
         // Default aura transparency for all tiles, percent (the per-tile aura
         // dialog can override the transparency of a single tile).
         public int AuraTransparency { get; set; }
+        // Extra highlight intensity (0..100%) for the active top tab; 0 = default.
+        public int ActiveTabHighlight { get; set; }
         public int GridColumns { get; set; }
         public int GridRows { get; set; }
         // Extra tile rows BELOW the visible grid, same cell size; reachable by
@@ -214,6 +216,7 @@ namespace WinPanel
 
             GridTransparency = 50;
             AuraTransparency = 55;
+            ActiveTabHighlight = 0;
             GridColumns = 16;
             GridRows = 16;
             GridExtraRows = 0;
@@ -442,6 +445,7 @@ namespace WinPanel
 
                 if (int.TryParse(ini.Read("GridTransparency"), out gt)) s.GridTransparency = gt;
                 if (int.TryParse(ini.Read("AuraTransparency"), out gt)) s.AuraTransparency = Math.Max(0, Math.Min(100, gt));
+                if (int.TryParse(ini.Read("ActiveTabHighlight"), out gt)) s.ActiveTabHighlight = Math.Max(0, Math.Min(100, gt));
                 if (int.TryParse(ini.Read("GridColumns"), out gc)) s.GridColumns = gc;
                 if (int.TryParse(ini.Read("GridRows"), out gr)) s.GridRows = gr;
                 int ger;
@@ -583,6 +587,7 @@ namespace WinPanel
                     "SearchRegularResultsLimit=" + SearchRegularResultsLimit,
                     "GridTransparency=" + GridTransparency,
                     "AuraTransparency=" + AuraTransparency,
+                    "ActiveTabHighlight=" + ActiveTabHighlight,
                     "GridColumns=" + GridColumns,
                     "GridRows=" + GridRows,
                     "GridExtraRows=" + GridExtraRows,

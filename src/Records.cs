@@ -53,6 +53,10 @@ namespace WinPanel
         public int H { get; set; }
         public int FixedW { get; set; }
         public int FixedH { get; set; }
+        public string BgColor { get; set; }
+        public int BgAlpha { get; set; }
+        public int BorderWidth { get; set; }
+        public int CornerRadius { get; set; }
 
         public TileGroup()
         {

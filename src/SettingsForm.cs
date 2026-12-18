@@ -27,6 +27,7 @@ namespace WinPanel
 
         private NumericUpDown numGridTransparency;
         private NumericUpDown numAuraTransparency;
+        private NumericUpDown numActiveTabHighlight;
         private NumericUpDown numGridCols;
         private NumericUpDown numGridRows;
         private NumericUpDown numGridExtraRows;
@@ -313,6 +314,13 @@ namespace WinPanel
             Tip(numAuraTransparency,
                 "Aura transparency of all tiles (0 = solid color, 100 = almost invisible). A single tile can set its own in the aura color dialog.",
                 "Прозрачность ауры всех плиток (0 = сплошной цвет, 100 = почти невидима). Свою прозрачность для одной плитки можно задать в диалоге цвета ауры.");
+            y += 30;
+
+            var lblTabHi = new Label { Text = Loc.S("Active tab highlight (%):", "Выделение вкладки (%):"), Left = 20, Top = y, Width = 130 };
+            numActiveTabHighlight = new NumericUpDown { Left = 155, Top = y - 2, Width = 120, Maximum = 100, Minimum = 0, Value = Math.Max(0, Math.Min(100, settings.ActiveTabHighlight)), BackColor = panelColor, ForeColor = textColor, BorderStyle = BorderStyle.FixedSingle };
+            Tip(numActiveTabHighlight,
+                "Extra highlight intensity for the active tab (0 = default, 100 = vivid accent)",
+                "Насыщенность выделения активной вкладки (0 = по умолчанию, 100 = яркий акцент)");
             y += 30;
 
             // Columns and rows share one row, each field labelled.
@@ -879,6 +887,8 @@ namespace WinPanel
             scrollPanel.Controls.Add(numGridTransparency);
             scrollPanel.Controls.Add(lblAuraTr);
             scrollPanel.Controls.Add(numAuraTransparency);
+            scrollPanel.Controls.Add(lblTabHi);
+            scrollPanel.Controls.Add(numActiveTabHighlight);
             scrollPanel.Controls.Add(lblGrid);
             scrollPanel.Controls.Add(numGridCols);
             scrollPanel.Controls.Add(lblColsCap);
@@ -1155,6 +1165,7 @@ namespace WinPanel
             settings.HotkeyShow = hotkey;
             settings.GridTransparency = (int)numGridTransparency.Value;
             settings.AuraTransparency = (int)numAuraTransparency.Value;
+            settings.ActiveTabHighlight = (int)numActiveTabHighlight.Value;
             settings.GridColumns = (int)numGridCols.Value;
             settings.GridRows = (int)numGridRows.Value;
             settings.GridExtraRows = (int)numGridExtraRows.Value;

@@ -6600,13 +6600,30 @@ namespace WinPanel
                 };
 
                 var panelMenu = new ContextMenu();
+                TileGroup hitGroup = null;
                 panelMenu.Popup += (s, e) =>
                 {
                     panelMenu.MenuItems[0].Enabled = isEditMode;
                     panelMenu.MenuItems[1].Enabled = isEditMode && tabData.IsGridLayout;
+                    hitGroup = FindGroupAtPoint(layoutPanel, tabData, layoutPanel.PointToClient(Cursor.Position));
+                    panelMenu.MenuItems[2].Visible = hitGroup != null;
+                    panelMenu.MenuItems[3].Visible = hitGroup != null;
                 };
                 panelMenu.MenuItems.Add(Loc.S("Create Folder", "Создать папку"), (s, e) => CreateFolder(layoutPanel, tabData));
                 panelMenu.MenuItems.Add(Loc.S("Create Group", "Создать группу"), (s, e) => CreateGroup(layoutPanel, tabData));
+                panelMenu.MenuItems.Add(Loc.S("Group: Background & frame...", "Группа: фон и рамка..."), (s, e) =>
+                {
+                    if (hitGroup == null) return;
+                    string c; int a, bw, rad;
+                    if (!GroupStyleDialog.Show(this, hitGroup, out c, out a, out bw, out rad)) return;
+                    hitGroup.BgColor = c;
+                    hitGroup.BgAlpha = a;
+                    hitGroup.BorderWidth = bw;
+                    hitGroup.CornerRadius = rad;
+                    records.Save(recordsPath);
+                    layoutPanel.Invalidate();
+                });
+                panelMenu.MenuItems.Add("-");
                 panelMenu.MenuItems.Add(Loc.S("Settings"), (s, e) => OpenSettings());
                 layoutPanel.ContextMenu = panelMenu;
 
@@ -7811,12 +7828,31 @@ namespace WinPanel
             RenderCurrentFolder(layoutPanel, tabData);
         }
 
+        private TileGroup FindGroupAtPoint(Panel panel, TabData tabData, Point pt)
+        {
+            if (panel == null || tabData == null || !tabData.IsGridLayout) return null;
+            if (tabNavigations.ContainsKey(tabData) && tabNavigations[tabData].Count > 0) return null;
+            if (tabData.Groups == null || tabData.Groups.Count == 0) return null;
+            int cols = Math.Max(1, settings.GridColumns);
+            int rows = Math.Max(1, settings.GridRows);
+            int cellW = Math.Max(1, panel.ClientSize.Width / cols);
+            int cellH = Math.Max(1, panel.ClientSize.Height / rows);
+            var scroll = panel.AutoScrollPosition;
+            for (int i = tabData.Groups.Count - 1; i >= 0; i--)
+            {
+                var g = tabData.Groups[i];
+                var r = new Rectangle(g.X * cellW + scroll.X, g.Y * cellH + scroll.Y, Math.Max(1, g.W) * cellW, Math.Max(1, g.H) * cellH);
+                if (r.Contains(pt)) return g;
+            }
+            return null;
+        }
+
         private void LayoutPanel_Paint(object sender, PaintEventArgs e)
         {
             var panel = sender as Panel;
             if (panel == null) return;
             var tabData = panel.Tag as TabData;
-            if (tabData == null || !tabData.IsGridLayout || !settings.GridVisible) return;
+            if (tabData == null || !tabData.IsGridLayout) return;
 
             int cols = Math.Max(1, settings.GridColumns);
             int rows = Math.Max(1, settings.GridRows);
@@ -7841,6 +7877,37 @@ namespace WinPanel
             // re-rendered the whole grid into the double buffer (dozens of
             // full-panel renders per second while dragging several tiles).
             e.Graphics.SetClip(panel.ClientRectangle, System.Drawing.Drawing2D.CombineMode.Intersect);
+
+            bool drawGroups = (!tabNavigations.ContainsKey(tabData) || tabNavigations[tabData].Count == 0)
+                && tabData.Groups != null && tabData.Groups.Count > 0;
+            int grpCellW = Math.Max(1, panel.ClientSize.Width / cols);
+            int grpCellH = Math.Max(1, panel.ClientSize.Height / rows);
+            if (drawGroups)
+            {
+                var oldSmooth = e.Graphics.SmoothingMode;
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                foreach (var grp in tabData.Groups)
+                {
+                    Color fill;
+                    if (!TryGetAura(grp.BgColor, grp.BgAlpha, out fill)) continue;
+                    var r = new Rectangle(grp.X * grpCellW + scroll.X, grp.Y * grpCellH + scroll.Y, Math.Max(1, grp.W) * grpCellW, Math.Max(1, grp.H) * grpCellH);
+                    int rad = Math.Max(0, Math.Min(grp.CornerRadius, Math.Min(r.Width, r.Height) / 2));
+                    if (rad > 0)
+                    {
+                        using (var p = AuraDialog.RoundRect(r, rad))
+                            DrawAura(e.Graphics, p, fill);
+                    }
+                    else
+                    {
+                        using (var b = new SolidBrush(fill))
+                            e.Graphics.FillRectangle(b, r);
+                    }
+                }
+                e.Graphics.SmoothingMode = oldSmooth;
+            }
+
+            if (settings.GridVisible)
+            {
 
             // The border rectangle in virtual (scroll-aware) coordinates: interior
             // lines span exactly between the border lines so the dashed grid ends
@@ -7883,6 +7950,38 @@ namespace WinPanel
             }
 
             // The dashed grid runs through the groups too: the user wants the
+            }
+
+            if (drawGroups)
+            {
+                var oldSmooth = e.Graphics.SmoothingMode;
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                foreach (var grp in tabData.Groups)
+                {
+                    if (grp.BorderWidth <= 0) continue;
+                    var r = new Rectangle(grp.X * grpCellW + scroll.X, grp.Y * grpCellH + scroll.Y, Math.Max(1, grp.W) * grpCellW, Math.Max(1, grp.H) * grpCellH);
+                    int inset = Math.Max(1, (grp.BorderWidth + 1) / 2);
+                    if (r.Width <= inset * 2 || r.Height <= inset * 2) continue;
+                    r.Inflate(-inset, -inset);
+                    int rad = Math.Max(0, Math.Min(grp.CornerRadius, Math.Min(r.Width, r.Height) / 2));
+                    Color fill;
+                    bool hasFill = TryGetAura(grp.BgColor, grp.BgAlpha, out fill);
+                    Color bc = hasFill ? Color.FromArgb(Math.Min(255, fill.A + 80), fill) : Color.FromArgb(140, textColor);
+                    using (var pen = new Pen(bc, grp.BorderWidth))
+                    {
+                        if (rad > 0)
+                        {
+                            using (var p = AuraDialog.RoundRect(r, rad))
+                                e.Graphics.DrawPath(pen, p);
+                        }
+                        else
+                        {
+                            e.Graphics.DrawRectangle(pen, r);
+                        }
+                    }
+                }
+                e.Graphics.SmoothingMode = oldSmooth;
+            }
             // markup independent of grouping - a group reveals itself through
             // its header strip and frame edges (chrome windows), the interior
             // keeps the normal grid. (An earlier build painted a background
@@ -8701,19 +8800,32 @@ namespace WinPanel
             if (btn == null) return;
             Color baseBg = isActive ? panelColor : bgColor;
             Color baseHover = isActive ? panelColor : hoverColor;
+            int hiPct = isActive && settings != null ? Math.Max(0, Math.Min(100, settings.ActiveTabHighlight)) : 0;
+            float hi = hiPct / 100f;
+            Color accent = Skin.IsActive(skin) && !skin.Accent.IsEmpty ? skin.Accent : Color.FromArgb(0, 120, 215);
+
             Color aura;
             if (td != null && TryGetAura(td.TabColor, td.TabAlpha, out aura))
             {
                 float a = aura.A / 255f;
+                if (hi > 0f) a = Math.Min(1f, a + hi * (1f - a));
                 btn.BackColor = BlendColor(baseBg, aura, a);
                 btn.FlatAppearance.MouseOverBackColor = BlendColor(baseHover, aura, Math.Min(1f, a + 0.12f));
+            }
+            else if (hi > 0f)
+            {
+                btn.BackColor = BlendColor(baseBg, accent, hi);
+                btn.FlatAppearance.MouseOverBackColor = BlendColor(baseHover, accent, Math.Min(1f, hi + 0.1f));
             }
             else
             {
                 btn.BackColor = baseBg;
                 btn.FlatAppearance.MouseOverBackColor = baseHover;
             }
-            btn.ForeColor = tabTextColor;
+            if (hi >= 0.45f && string.IsNullOrEmpty(settings != null ? settings.FontTabsColor : null))
+                btn.ForeColor = IsLightColor(btn.BackColor) ? Color.FromArgb(24, 24, 24) : Color.White;
+            else
+                btn.ForeColor = tabTextColor;
             btn.Font = isActive ? tabFontActive : tabFont;
         }
 
@@ -10110,6 +10222,10 @@ namespace WinPanel
             bottom.Bounds = new Rectangle(x, y + h - 3, w, 3);
             left.Bounds = new Rectangle(x, y, 3, h);
             right.Bounds = new Rectangle(x + w - 3, y, 3, h);
+            bool rev = Revealed;
+            bottom.Visible = rev;
+            left.Visible = rev;
+            right.Visible = rev;
         }
 
         private Rectangle LiveCells()
@@ -10135,6 +10251,10 @@ namespace WinPanel
         private void InvalidateAll()
         {
             if (header == null || header.IsDisposed) return;
+            bool rev = Revealed;
+            if (!bottom.IsDisposed) bottom.Visible = rev;
+            if (!left.IsDisposed) left.Visible = rev;
+            if (!right.IsDisposed) right.Visible = rev;
             header.Invalidate();
             if (!bottom.IsDisposed) bottom.Invalidate();
             if (!left.IsDisposed) left.Invalidate();
@@ -10337,7 +10457,14 @@ namespace WinPanel
 
         private void ShowSizeMenu()
         {
+            ShowGroupMenu(header, new Point(Math.Max(0, header.Width - 12), header.Height + 2));
+        }
+
+        internal void ShowGroupMenu(Control anchor, Point loc)
+        {
             var m = new ContextMenu();
+            m.MenuItems.Add(new MenuItem(Loc.S("Background & frame...", "Фон и рамка..."), delegate { EditGroupStyle(); }));
+            m.MenuItems.Add("-");
             // The current state readout: auto axes or which ones are pinned.
             string state;
             if (Group.FixedW > 0 && Group.FixedH > 0)
@@ -10395,7 +10522,21 @@ namespace WinPanel
             {
                 if (DeleteAction != null) DeleteAction();
             }));
-            m.Show(header, new Point(Math.Max(0, header.Width - 12), header.Height + 2));
+            m.Show(anchor, loc);
+        }
+
+        private void EditGroupStyle()
+        {
+            if (Group == null || OwnerPanel == null) return;
+            string c;
+            int a, bw, rad;
+            if (!GroupStyleDialog.Show(OwnerPanel.FindForm(), Group, out c, out a, out bw, out rad)) return;
+            Group.BgColor = c;
+            Group.BgAlpha = a;
+            Group.BorderWidth = bw;
+            Group.CornerRadius = rad;
+            if (SaveAndRelayout != null) SaveAndRelayout();
+            InvalidateAll();
         }
 
         // Inline name editor in the header strip ("Назвать группу" cue).
@@ -10498,6 +10639,11 @@ namespace WinPanel
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Right)
+            {
+                Owner.ShowGroupMenu(this, e.Location);
+                return;
+            }
             if (Kind == 0 && Owner.Editing) Owner.HeaderMouseDown(e);
         }
 
@@ -11670,7 +11816,7 @@ namespace WinPanel
         private Panel preview;
         private Button selectedSwatch;
 
-        private static readonly Color[] Presets = new Color[]
+        internal static readonly Color[] Presets = new Color[]
         {
             Color.FromArgb(231, 76, 60),   // red
             Color.FromArgb(230, 126, 34),  // orange
@@ -11930,7 +12076,7 @@ namespace WinPanel
             catch { }
         }
 
-        private static System.Drawing.Drawing2D.GraphicsPath RoundRect(Rectangle r, int radius)
+        internal static System.Drawing.Drawing2D.GraphicsPath RoundRect(Rectangle r, int radius)
         {
             var p = new System.Drawing.Drawing2D.GraphicsPath();
             int d = radius * 2;
@@ -11965,6 +12111,325 @@ namespace WinPanel
             {
                 e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
             }
+        }
+    }
+
+    // Themed picker for a TileGroup's interior background color, transparency,
+    // border thickness, and corner radius.
+    public class GroupStyleDialog : Form
+    {
+        private Color baseColor;
+        private bool hasColor;
+        private bool accepted;
+        private bool resetRequested;
+        private string resultColor;
+        private int resultAlpha;
+        private int resultBorderWidth;
+        private int resultCornerRadius;
+        private TrackBar transparency;
+        private Label valueLabel;
+        private NumericUpDown numBorder;
+        private NumericUpDown numRadius;
+        private Panel preview;
+        private Button selectedSwatch;
+
+        [System.Runtime.InteropServices.DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
+        private static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
+
+        private GroupStyleDialog(TileGroup grp)
+        {
+            Settings st = MainForm.CurrentSettings;
+            Color bg = UiPalette.Bg;
+            Color panel = UiPalette.Panel;
+            Color txt = UiPalette.Text;
+            Color dim = UiPalette.Dim;
+
+            this.FormBorderStyle = FormBorderStyle.None;
+            this.StartPosition = FormStartPosition.CenterParent;
+            this.ShowInTaskbar = false;
+            this.MaximizeBox = false;
+            this.MinimizeBox = false;
+            this.BackColor = bg;
+            this.ForeColor = txt;
+            if (st != null) this.Font = Settings.MakeFont(st.FontUiName, st.FontUiSize);
+
+            int fh = this.Font.Height;
+            Font titleFont = Settings.MakeFont(st != null ? st.FontUiName : "Segoe UI", (st != null ? st.FontUiSize : 9) + 1, FontStyle.Bold);
+            int tfh = titleFont.Height;
+
+            string subject = grp != null ? grp.Name : "";
+            string caption = Loc.S("Group style", "Стиль группы") + (string.IsNullOrEmpty(subject) ? "" : " — " + subject);
+            var title = new Label { Text = caption, Left = 20, Top = 14, Width = 430, Height = tfh + 6, Font = titleFont };
+            this.Controls.Add(title);
+
+            string infoText = Loc.S("Background color, transparency, border thickness and corner radius for this group.",
+                                    "Фоновый цвет, прозрачность, толщина рамки и радиус скругления углов внутри группы.");
+            var info = new Label
+            {
+                Text = infoText,
+                Left = 20,
+                Top = title.Bottom + 6,
+                Width = 430,
+                Height = TextRenderer.MeasureText(infoText, this.Font, new Size(430, 10000), TextFormatFlags.WordBreak).Height + 4,
+                ForeColor = dim
+            };
+            this.Controls.Add(info);
+
+            int contentTop = info.Bottom + 10;
+
+            preview = new Panel { Left = 20, Top = contentTop, Width = 110, Height = 96, BackColor = panel };
+            preview.Paint += PreviewPaint;
+            this.Controls.Add(preview);
+
+            var swatches = new FlowLayoutPanel
+            {
+                Left = 142,
+                Top = contentTop,
+                Width = 6 * 32 + 4,
+                Height = 2 * 32 + 2,
+                BackColor = bg
+            };
+            foreach (var c in AuraDialog.Presets)
+            {
+                var sw = new Button
+                {
+                    Size = new Size(28, 28),
+                    FlatStyle = FlatStyle.Flat,
+                    BackColor = c,
+                    Margin = new Padding(2),
+                    Tag = c,
+                    Cursor = Cursors.Hand
+                };
+                sw.FlatAppearance.BorderSize = 0;
+                sw.FlatAppearance.MouseOverBackColor = c;
+                sw.Click += (s, e) => PickBaseColor((Color)((Button)s).Tag, (Button)s);
+                swatches.Controls.Add(sw);
+            }
+            this.Controls.Add(swatches);
+
+            var transparencyLabel = new Label { Text = Loc.S("Transparency:", "Прозрачность:"), Left = 142, Top = swatches.Bottom + 6, Width = 316, Height = fh + 2, ForeColor = txt };
+            this.Controls.Add(transparencyLabel);
+            transparency = new TrackBar
+            {
+                Left = 140,
+                Top = transparencyLabel.Bottom + 2,
+                Width = 318,
+                Minimum = 0,
+                Maximum = 100,
+                TickFrequency = 10,
+                SmallChange = 5,
+                LargeChange = 10
+            };
+            transparency.ValueChanged += (s, e) => UpdateTransparencyLabel();
+            this.Controls.Add(transparency);
+            valueLabel = new Label { Left = 142, Top = transparency.Bottom + 2, Width = 316, Height = fh + 2, ForeColor = txt };
+            this.Controls.Add(valueLabel);
+
+            var custom = new Button
+            {
+                Text = Loc.S("Custom color...", "Другой цвет..."),
+                Left = 20,
+                Top = preview.Bottom + 8,
+                Width = 110,
+                Height = fh + 12,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = panel,
+                ForeColor = txt,
+                Cursor = Cursors.Hand
+            };
+            custom.FlatAppearance.BorderSize = 0;
+            custom.FlatAppearance.MouseOverBackColor = UiPalette.Hover;
+            custom.Click += (s, e) =>
+            {
+                using (var cd = new ColorDialog { FullOpen = true, Color = hasColor ? baseColor : SystemColors.Control })
+                {
+                    if (cd.ShowDialog(this) == DialogResult.OK)
+                        PickBaseColor(cd.Color, null);
+                }
+            };
+            this.Controls.Add(custom);
+
+            var standard = new Button
+            {
+                Text = Loc.S("Standard value", "Стандартное значение"),
+                Left = 140,
+                Top = valueLabel.Bottom + 4,
+                Width = 190,
+                Height = fh + 12,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = panel,
+                ForeColor = txt,
+                Cursor = Cursors.Hand
+            };
+            standard.FlatAppearance.BorderSize = 0;
+            standard.FlatAppearance.MouseOverBackColor = UiPalette.Hover;
+            standard.Click += (s, e) => { transparency.Value = 0; };
+            this.Controls.Add(standard);
+
+            int rowTop = Math.Max(custom.Bottom, standard.Bottom) + 12;
+            var lblBorder = new Label { Text = Loc.S("Border (px):", "Рамка (px):"), Left = 20, Top = rowTop + 3, Width = 110, Height = fh + 2, ForeColor = txt };
+            numBorder = new NumericUpDown
+            {
+                Left = 132,
+                Top = rowTop,
+                Width = 75,
+                Minimum = 0,
+                Maximum = 12,
+                Value = grp != null ? Math.Max(0, Math.Min(12, grp.BorderWidth)) : 0,
+                BackColor = panel,
+                ForeColor = txt,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            numBorder.ValueChanged += (s, e) => preview.Invalidate();
+
+            var lblRadius = new Label { Text = Loc.S("Corner radius (px):", "Скругление (px):"), Left = 225, Top = rowTop + 3, Width = 140, Height = fh + 2, ForeColor = txt };
+            numRadius = new NumericUpDown
+            {
+                Left = 370,
+                Top = rowTop,
+                Width = 80,
+                Minimum = 0,
+                Maximum = 40,
+                Value = grp != null ? Math.Max(0, Math.Min(40, grp.CornerRadius)) : 0,
+                BackColor = panel,
+                ForeColor = txt,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            numRadius.ValueChanged += (s, e) => preview.Invalidate();
+            this.Controls.Add(lblBorder);
+            this.Controls.Add(numBorder);
+            this.Controls.Add(lblRadius);
+            this.Controls.Add(numRadius);
+
+            Color existing;
+            if (grp != null && MainForm.TryGetAura(grp.BgColor, out existing))
+            {
+                hasColor = true;
+                baseColor = Color.FromArgb(255, existing);
+                PickBaseColor(baseColor, null);
+            }
+            else
+            {
+                hasColor = false;
+                baseColor = AuraDialog.Presets[0];
+            }
+            int seedAlpha = grp != null ? MainForm.AuraSeedAlpha(grp.BgColor, grp.BgAlpha) : 0;
+            transparency.Value = seedAlpha <= 0
+                ? 0
+                : Math.Max(1, Math.Min(100, MainForm.AuraTransparencyOf(seedAlpha)));
+            UpdateTransparencyLabel();
+
+            int btnH = fh + 12;
+            int btnTop = numBorder.Bottom + 16;
+            this.ClientSize = new Size(470, btnTop + btnH + 16);
+            this.Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
+
+            var reset = new Button { Text = Loc.S("Reset", "Сбросить"), Left = 20, Top = btnTop, Width = 95, Height = btnH, FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
+            reset.FlatAppearance.BorderSize = 0;
+            reset.FlatAppearance.MouseOverBackColor = UiPalette.Hover;
+            reset.Click += (s, e) => { resetRequested = true; this.Close(); };
+            var cancel = new Button { Text = Loc.S("Cancel", "Отмена"), Left = 250, Top = btnTop, Width = 95, Height = btnH, DialogResult = DialogResult.Cancel, FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
+            cancel.FlatAppearance.BorderSize = 0;
+            cancel.FlatAppearance.MouseOverBackColor = UiPalette.Hover;
+            var ok = new Button { Text = Loc.S("OK", "ОК"), Left = 355, Top = btnTop, Width = 95, Height = btnH, DialogResult = DialogResult.OK, FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
+            ok.FlatAppearance.BorderSize = 0;
+            ok.FlatAppearance.MouseOverBackColor = UiPalette.Hover;
+            ok.Click += (s, e) =>
+            {
+                accepted = true;
+                resultColor = hasColor ? MainForm.AuraToRgbString(baseColor) : "";
+                resultAlpha = !hasColor || transparency.Value == 0 ? 0 : MainForm.AuraAlphaOf(transparency.Value);
+                resultBorderWidth = (int)numBorder.Value;
+                resultCornerRadius = (int)numRadius.Value;
+            };
+            this.Controls.Add(reset);
+            this.Controls.Add(cancel);
+            this.Controls.Add(ok);
+            this.AcceptButton = ok;
+            this.CancelButton = cancel;
+        }
+
+        private void PickBaseColor(Color c, Button sw)
+        {
+            baseColor = Color.FromArgb(255, c);
+            hasColor = true;
+            if (selectedSwatch != null) selectedSwatch.FlatAppearance.BorderSize = 0;
+            selectedSwatch = sw;
+            if (sw != null) sw.FlatAppearance.BorderSize = 2;
+            preview.Invalidate();
+        }
+
+        private void UpdateTransparencyLabel()
+        {
+            valueLabel.Text = transparency.Value == 0
+                ? Loc.S("Value from settings", "Значение из настроек")
+                : transparency.Value + "%";
+            preview.Invalidate();
+        }
+
+        private void PreviewPaint(object sender, PaintEventArgs e)
+        {
+            try
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var r = new Rectangle(10, 10, preview.Width - 21, preview.Height - 21);
+                int rad = Math.Max(0, Math.Min((int)numRadius.Value, Math.Min(r.Width, r.Height) / 2));
+                int bw = (int)numBorder.Value;
+                using (var p = rad > 0 ? AuraDialog.RoundRect(r, rad) : RectPath(r))
+                {
+                    int a = transparency.Value == 0
+                        ? MainForm.GlobalAuraAlpha()
+                        : MainForm.AuraAlphaOf(transparency.Value);
+                    if (hasColor)
+                        MainForm.DrawAura(g, p, Color.FromArgb(a, baseColor));
+                    if (bw > 0)
+                    {
+                        Color bc = hasColor ? Color.FromArgb(Math.Min(255, a + 80), baseColor) : Color.FromArgb(140, UiPalette.Text);
+                        using (var pen = new Pen(bc, bw))
+                            g.DrawPath(pen, p);
+                    }
+                    else
+                    {
+                        using (var pen = new Pen(Color.FromArgb(120, UiPalette.Dim)))
+                            g.DrawPath(pen, p);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static GraphicsPath RectPath(Rectangle r)
+        {
+            var p = new GraphicsPath();
+            p.AddRectangle(r);
+            return p;
+        }
+
+        public static bool Show(IWin32Window owner, TileGroup grp, out string bgColor, out int bgAlpha, out int borderWidth, out int cornerRadius)
+        {
+            bgColor = "";
+            bgAlpha = 0;
+            borderWidth = 0;
+            cornerRadius = 0;
+            using (var dlg = new GroupStyleDialog(grp))
+            {
+                dlg.ShowDialog(owner);
+                if (dlg.resetRequested) return true;
+                if (!dlg.accepted) return false;
+                bgColor = dlg.resultColor;
+                bgAlpha = dlg.resultAlpha;
+                borderWidth = dlg.resultBorderWidth;
+                cornerRadius = dlg.resultCornerRadius;
+                return true;
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            using (var pen = new Pen(Color.FromArgb(120, this.ForeColor)))
+                e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
         }
     }
 
