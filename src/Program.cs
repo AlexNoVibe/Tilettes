@@ -280,7 +280,8 @@ namespace WinPanel
             // UI language, autostart entry and the "start hidden" mode
             // (used when Windows starts the app with the --minimized argument).
             Loc.Lang = string.IsNullOrEmpty(settings.Language) ? "ru" : settings.Language;
-            try { AutoStart.Apply(settings.AutoStart, settings.AutoStartMinimized); } catch { }
+            bool autoStartEnabled = settings.AutoStart, autoStartMin = settings.AutoStartMinimized;
+            try { System.Threading.ThreadPool.QueueUserWorkItem(_ => { try { AutoStart.Apply(autoStartEnabled, autoStartMin); } catch { } }); } catch { }
             bool startHidden = false;
             try
             {
@@ -1165,7 +1166,8 @@ namespace WinPanel
                     ApplyHotkey();
                     Loc.Lang = string.IsNullOrEmpty(settings.Language) ? "ru" : settings.Language;
                     EnsureRealStartTile(); // re-label the built-in tile for the new language
-                    try { AutoStart.Apply(settings.AutoStart, settings.AutoStartMinimized); } catch { }
+                    bool autoStartEnabled = settings.AutoStart, autoStartMin = settings.AutoStartMinimized;
+            try { System.Threading.ThreadPool.QueueUserWorkItem(_ => { try { AutoStart.Apply(autoStartEnabled, autoStartMin); } catch { } }); } catch { }
                     try { trayIcon.Visible = settings.TrayIconAlways; } catch { }
                     Loc.Walk(this);
                     try { if (panelSearchBox != null) panelSearchBox.Font = Settings.MakeFont(panelSearchBox.Font.FontFamily.Name, Math.Max(7, Math.Min(30, settings.SearchBoxFontSize))); } catch { }
@@ -8342,7 +8344,7 @@ namespace WinPanel
             }
             // The ⇩ toggle: any opened tile collapses the window (dragging and
             // the edit/multi-select modes never reach this method).
-            if (settings.CollapseOnTileClick) CollapseAfterTile();
+            if (!item.IsFolder && settings.CollapseOnTileClick) CollapseAfterTile();
         }
 
         // The tile-open setting as a static read (PopupTile holds no settings

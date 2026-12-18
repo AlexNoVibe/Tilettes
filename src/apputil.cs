@@ -21,23 +21,28 @@ namespace WinPanel
         private const int TaskLogonInteractiveToken = 3;
         private const int TaskRunLevelLua = 0;
         private const int TaskInstancesIgnoreNew = 2;
+        private const int TaskPriorityAboveNormal = 4; // Windows default is 7 (Below Normal / throttled on logon)
+        private static readonly object applyLock = new object();
 
         public static void Apply(bool enabled, bool minimized)
         {
-            try
+            lock (applyLock)
             {
-                if (ApplyScheduledTask(enabled, minimized))
+                try
                 {
-                    RemoveRegistryRun();
-                    return;
+                    if (ApplyScheduledTask(enabled, minimized))
+                    {
+                        RemoveRegistryRun();
+                        return;
+                    }
                 }
-            }
-            catch (Exception ex)
-            {
-                AppLog.Write("AutoStart TaskScheduler failed, falling back to Run key", ex);
-            }
+                catch (Exception ex)
+                {
+                    AppLog.Write("AutoStart TaskScheduler failed, falling back to Run key", ex);
+                }
 
-            ApplyRegistryRun(enabled, minimized);
+                ApplyRegistryRun(enabled, minimized);
+            }
         }
 
         private static bool ApplyScheduledTask(bool enabled, bool minimized)
@@ -82,9 +87,11 @@ namespace WinPanel
                 td.Settings.AllowDemandStart = true;
                 td.Settings.MultipleInstances = TaskInstancesIgnoreNew;
                 td.Settings.Hidden = false;
+                td.Settings.Priority = TaskPriorityAboveNormal;
 
                 dynamic trigger = td.Triggers.Create(TaskTriggerLogon);
                 trigger.Enabled = true;
+                trigger.Delay = "PT0S";
                 if (!string.IsNullOrEmpty(userId))
                     trigger.UserId = userId;
 
@@ -101,6 +108,7 @@ namespace WinPanel
                     null,
                     TaskLogonInteractiveToken,
                     null);
+                AppLog.Write("AutoStart: TaskScheduler task registered (priority=" + TaskPriorityAboveNormal + ")");
                 return true;
             }
             finally
@@ -122,13 +130,14 @@ namespace WinPanel
                 dynamic trigger = def.Triggers[1];
                 if ((int)trigger.Type != TaskTriggerLogon || !(bool)trigger.Enabled) return false;
                 string delay = (string)trigger.Delay;
-                if (!string.IsNullOrEmpty(delay)) return false;
+                if (!string.IsNullOrEmpty(delay) && !string.Equals(delay, "PT0S", StringComparison.OrdinalIgnoreCase)) return false;
                 string trigUser = (string)(trigger.UserId ?? "");
                 if (!string.IsNullOrEmpty(userId) && !string.Equals(trigUser, userId, StringComparison.OrdinalIgnoreCase))
                     return false;
 
                 dynamic settings = def.Settings;
                 if ((bool)settings.DisallowStartIfOnBatteries || (bool)settings.StopIfGoingOnBatteries) return false;
+                if ((int)settings.Priority != TaskPriorityAboveNormal) return false;
                 if (!string.Equals((string)(settings.ExecutionTimeLimit ?? ""), "PT0S", StringComparison.OrdinalIgnoreCase))
                     return false;
 
