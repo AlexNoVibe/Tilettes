@@ -69,6 +69,12 @@ namespace WinPanel
         public int Row { get; set; } // Tab bar row; tabs are placed into rows manually by dragging
         // Special tab type ("startmenu" = mirrored system Start Menu; null = normal).
         public string Kind { get; set; }
+        // Per-tab button color ("RRGGBB") and alpha override (0 = global setting).
+        public string TabColor { get; set; }
+        public int TabAlpha { get; set; }
+        // Per-tab content background color ("RRGGBB") and alpha override (0 = global setting).
+        public string BgColor { get; set; }
+        public int BgAlpha { get; set; }
         public List<ShortcutItem> Items { get; set; }
         // Tile groups (grid tabs only). XmlSerializer does not run constructors,
         // so records saved before groups existed deserialize with a null list.

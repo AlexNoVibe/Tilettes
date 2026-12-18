@@ -6581,6 +6581,7 @@ namespace WinPanel
                     Visible = false
                 };
                 layoutPanel.SetTheme(bgColor, settings.IsLightTheme);
+                ApplyTabBackground(layoutPanel, tabData);
                 // Panel.DoubleBuffered is protected; without it every tile drag
                 // erased+repainted the exposed background and made the icons of
                 // the neighbouring tiles blink. (ScrollPanel also sets it; kept
@@ -6622,7 +6623,7 @@ namespace WinPanel
                     Font = tabFont
                 };
                 tabBtn.FlatAppearance.BorderSize = 0;
-                tabBtn.FlatAppearance.MouseOverBackColor = hoverColor;
+                ApplyTabButtonStyle(tabBtn, tabData, false, Settings.ParseColor(settings.FontTabsColor, textColor), tabFont, tabFont);
 
                 var tabMenu = new ContextMenu();
                 tabMenu.MenuItems.Add(Loc.S("Delete Tab", "Удалить вкладку"), (s, e) => {
@@ -6655,6 +6656,9 @@ namespace WinPanel
                     records.Save(recordsPath);
                     RenderCurrentFolder(layoutPanel, tabData);
                 });
+                tabMenu.MenuItems.Add("-");
+                tabMenu.MenuItems.Add(Loc.S("Tab color...", "Цвет вкладки..."), (s, e) => EditTabColor(tabBtn, tabData));
+                tabMenu.MenuItems.Add(Loc.S("Background color...", "Цвет фона..."), (s, e) => EditTabBackground(layoutPanel, tabData));
                 tabBtn.ContextMenu = tabMenu;
 
                 tabByButton[tabBtn] = tabData;
@@ -6809,15 +6813,19 @@ namespace WinPanel
             Color tabColor = Settings.ParseColor(settings.FontTabsColor, textColor);
             foreach (var b in buttons)
             {
-                b.BackColor = bgColor;
-                b.ForeColor = tabColor;
-                b.Font = tabFont;
-                b.FlatAppearance.MouseOverBackColor = hoverColor;
+                TabData btd = null;
+                tabDataByButton.TryGetValue(b, out btd);
+                ApplyTabButtonStyle(b, btd, false, tabColor, tabFont, tabFontActive);
+                // applied via ApplyTabButtonStyle
+                // applied via ApplyTabButtonStyle
+                // applied via ApplyTabButtonStyle
             }
-            tabBtn.BackColor = panelColor;
-            tabBtn.ForeColor = tabColor;
-            tabBtn.Font = tabFontActive;
-            tabBtn.FlatAppearance.MouseOverBackColor = panelColor;
+            TabData atd = null;
+            tabDataByButton.TryGetValue(tabBtn, out atd);
+            ApplyTabButtonStyle(tabBtn, atd, true, tabColor, tabFont, tabFontActive);
+            // applied via ApplyTabButtonStyle
+            // applied via ApplyTabButtonStyle
+            // applied via ApplyTabButtonStyle
             layoutPanels[tabBtn].Visible = true;
             var activatedScroll = layoutPanels[tabBtn] as ScrollPanel;
             if (activatedScroll != null) activatedScroll.ScrollToTop(); // tabs open at the top
@@ -7846,7 +7854,8 @@ namespace WinPanel
                 bottom = totalRows * cellHeight + scroll.Y;
             }
 
-            Color gridColor = settings.IsLightTheme
+            bool lightSurface = !string.IsNullOrEmpty(tabData.BgColor) ? IsLightColor(panel.BackColor) : settings.IsLightTheme;
+            Color gridColor = lightSurface
                 ? Color.FromArgb(settings.GridTransparency, 0, 0, 0)
                 : Color.FromArgb(settings.GridTransparency, 255, 255, 255);
 
@@ -8554,6 +8563,48 @@ namespace WinPanel
 
         internal static int GlobalAuraAlpha() { return AuraAlphaOf(GlobalAuraTransparency()); }
 
+        internal static bool TryGetAura(string hexColor, int alphaOverride, out Color color)
+        {
+            color = Color.Empty;
+            if (string.IsNullOrEmpty(hexColor)) return false;
+            Color baseColor;
+            if (!TryGetAura(hexColor, out baseColor)) return false;
+            int alpha = alphaOverride;
+            if (alpha <= 0)
+            {
+                string h = hexColor.Trim().TrimStart('#');
+                alpha = (h.Length == 8 && baseColor.A != LegacyDefaultAuraAlpha) ? baseColor.A : GlobalAuraAlpha();
+            }
+            if (alpha > 255) alpha = 255;
+            color = Color.FromArgb(alpha, baseColor);
+            return true;
+        }
+
+        internal static int AuraSeedAlpha(string hexColor, int alphaOverride)
+        {
+            if (alphaOverride > 0) return alphaOverride;
+            string h = (hexColor ?? "").Trim().TrimStart('#');
+            Color c;
+            if (h.Length == 8 && TryGetAura(h, out c) && c.A != LegacyDefaultAuraAlpha) return c.A;
+            return 0;
+        }
+
+        internal static Color BlendColor(Color bg, Color fg, float a)
+        {
+            if (a <= 0f) return Color.FromArgb(255, bg);
+            if (a >= 1f) return Color.FromArgb(255, fg);
+            return Color.FromArgb(
+                255,
+                (int)Math.Round(bg.R + (fg.R - bg.R) * a),
+                (int)Math.Round(bg.G + (fg.G - bg.G) * a),
+                (int)Math.Round(bg.B + (fg.B - bg.B) * a));
+        }
+
+        internal static bool IsLightColor(Color c)
+        {
+            return (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) >= 128.0;
+        }
+
         internal static bool TryGetAura(ShortcutItem item, out Color color)
         {
             color = Color.Empty;
@@ -8641,6 +8692,83 @@ namespace WinPanel
             item.AuraAlpha = r.Length == 0 ? 0 : alpha;
             records.Save(recordsPath);
             if (tileToInvalidate != null) tileToInvalidate.Invalidate();
+        }
+
+        private void ApplyTabButtonStyle(Button btn, TabData td, bool isActive, Color tabTextColor, Font tabFont, Font tabFontActive)
+        {
+            if (btn == null) return;
+            Color baseBg = isActive ? panelColor : bgColor;
+            Color baseHover = isActive ? panelColor : hoverColor;
+            Color aura;
+            if (td != null && TryGetAura(td.TabColor, td.TabAlpha, out aura))
+            {
+                float a = aura.A / 255f;
+                btn.BackColor = BlendColor(baseBg, aura, a);
+                btn.FlatAppearance.MouseOverBackColor = BlendColor(baseHover, aura, Math.Min(1f, a + 0.12f));
+            }
+            else
+            {
+                btn.BackColor = baseBg;
+                btn.FlatAppearance.MouseOverBackColor = baseHover;
+            }
+            btn.ForeColor = tabTextColor;
+            btn.Font = isActive ? tabFontActive : tabFont;
+        }
+
+        private void ApplyTabBackground(ScrollPanel panel, TabData td)
+        {
+            if (panel == null) return;
+            Color panelBg = bgColor;
+            Color aura;
+            if (td != null && TryGetAura(td.BgColor, td.BgAlpha, out aura))
+                panelBg = BlendColor(bgColor, aura, aura.A / 255f);
+            panel.BackColor = panelBg;
+            bool light = td != null && !string.IsNullOrEmpty(td.BgColor) ? IsLightColor(panelBg) : settings.IsLightTheme;
+            panel.SetTheme(panelBg, light);
+            panel.Invalidate(true);
+        }
+
+        private void EditTabColor(Button tabBtn, TabData tabData)
+        {
+            if (tabData == null) return;
+            int alpha;
+            string r = AuraDialog.Show(
+                this,
+                tabData.TabColor,
+                AuraSeedAlpha(tabData.TabColor, tabData.TabAlpha),
+                tabData.Name,
+                out alpha,
+                Loc.S("Tab color", "Цвет вкладки"),
+                Loc.S("Color of the tab button; transparency softens it over the panel.",
+                      "Цвет кнопки вкладки; прозрачность делает его мягче поверх панели."));
+            if (r == null) return;
+            tabData.TabColor = r;
+            tabData.TabAlpha = r.Length == 0 ? 0 : alpha;
+            records.Save(recordsPath);
+            Font tabFont = Settings.MakeFont(settings.FontTabsName, settings.FontTabsSize);
+            Font tabFontActive = Settings.MakeFont(settings.FontTabsName, settings.FontTabsSize, System.Drawing.FontStyle.Bold);
+            Color tabTextColor = Settings.ParseColor(settings.FontTabsColor, textColor);
+            ApplyTabButtonStyle(tabBtn, tabData, ReferenceEquals(tabBtn, activeTabBtn), tabTextColor, tabFont, tabFontActive);
+        }
+
+        private void EditTabBackground(ScrollPanel layoutPanel, TabData tabData)
+        {
+            if (tabData == null) return;
+            int alpha;
+            string r = AuraDialog.Show(
+                this,
+                tabData.BgColor,
+                AuraSeedAlpha(tabData.BgColor, tabData.BgAlpha),
+                tabData.Name,
+                out alpha,
+                Loc.S("Background color", "Фоновый цвет"),
+                Loc.S("Background color of this tab; transparency softens it over the panel.",
+                      "Фоновый цвет этой вкладки; прозрачность делает его мягче поверх панели."));
+            if (r == null) return;
+            tabData.BgColor = r;
+            tabData.BgAlpha = r.Length == 0 ? 0 : alpha;
+            records.Save(recordsPath);
+            ApplyTabBackground(layoutPanel, tabData);
         }
 
         // Lets the user attach a free-form description to any item; the text is
@@ -10027,7 +10155,8 @@ namespace WinPanel
                     // dashes stay in phase with the panel's between the parts.
                     float cellWf = OwnerPanel.ClientSize.Width / (float)Math.Max(1, cols);
                     float cellHf = OwnerPanel.ClientSize.Height / (float)Math.Max(1, GetRows != null ? GetRows() : 6);
-                    Color gridColor = cfg.IsLightTheme
+                    bool lightSurface = Tab != null && !string.IsNullOrEmpty(Tab.BgColor) ? MainForm.IsLightColor(OwnerPanel.BackColor) : cfg.IsLightTheme;
+                    Color gridColor = lightSurface
                         ? Color.FromArgb(cfg.GridTransparency, 0, 0, 0)
                         : Color.FromArgb(cfg.GridTransparency, 255, 255, 255);
                     using (Pen gridPen = new Pen(gridColor))
@@ -11558,7 +11687,7 @@ namespace WinPanel
         [System.Runtime.InteropServices.DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
         private static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
 
-        private AuraDialog(string currentAura, int currentAlpha, string subject)
+        private AuraDialog(string currentAura, int currentAlpha, string subject, string titlePrefix, string infoOverride)
         {
             Settings st = MainForm.CurrentSettings;
             Color bg = UiPalette.Bg;
@@ -11579,12 +11708,16 @@ namespace WinPanel
             Font titleFont = Settings.MakeFont(st != null ? st.FontUiName : "Segoe UI", (st != null ? st.FontUiSize : 9) + 1, System.Drawing.FontStyle.Bold);
             int tfh = titleFont.Height;
 
-            string caption = Loc.S("Aura", "Аура") + (string.IsNullOrEmpty(subject) ? "" : " — " + subject);
+            string prefix = string.IsNullOrEmpty(titlePrefix) ? Loc.S("Aura", "Аура") : titlePrefix;
+            string caption = prefix + (string.IsNullOrEmpty(subject) ? "" : " — " + subject);
             var title = new Label { Text = caption, Left = 20, Top = 14, Width = 430, Height = tfh + 6, Font = titleFont };
             this.Controls.Add(title);
 
-            string infoText = Loc.S("Background color of the element; transparency softens it over the panel.",
-                                    "Фоновый цвет элемента; прозрачность делает его мягче поверх панели.");
+            string infoText = string.IsNullOrEmpty(infoOverride)
+                ? Loc.S("Background color of the element; transparency softens it over the panel.",
+                        "Фоновый цвет элемента; прозрачность делает его мягче поверх панели.")
+                : infoOverride;
+
             var info = new Label
             {
                 Text = infoText,
@@ -11810,10 +11943,10 @@ namespace WinPanel
         // Returns null on Cancel, "" when the aura is removed, otherwise the
         // picked color as "RRGGBB"; alphaOverride is 0 (= follow the global
         // transparency setting) or the tile's own alpha.
-        public static string Show(IWin32Window owner, string currentAura, int currentAlpha, string subject, out int alphaOverride)
+        public static string Show(IWin32Window owner, string currentAura, int currentAlpha, string subject, out int alphaOverride, string titlePrefix = null, string infoOverride = null)
         {
             alphaOverride = 0;
-            using (var dlg = new AuraDialog(currentAura, currentAlpha, subject))
+            using (var dlg = new AuraDialog(currentAura, currentAlpha, subject, titlePrefix, infoOverride))
             {
                 dlg.ShowDialog(owner);
                 if (dlg.resetRequested) return "";
