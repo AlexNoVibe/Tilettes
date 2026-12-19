@@ -12454,13 +12454,16 @@ namespace WinPanel
                 Left = 20,
                 Top = numBorder.Bottom + 10,
                 Width = 430,
+                Height = fh + 10,
+                AutoSize = true,
+                MaximumSize = new Size(430, 0),
                 Checked = grp == null || !grp.KeepTileBg,
                 ForeColor = txt
             };
             this.Controls.Add(chkCoverTiles);
 
             int fRow = chkCoverTiles.Bottom + 10;
-            int rowStep = Math.Max(28, fh + 14);
+            int rowStep = Math.Max(30, fh + 16);
 
             var lblFont = new Label { Text = Loc.S("Title font:", "Шрифт заголовка:"), Left = 20, Top = fRow + 3, Width = 145, Height = fh + 2, ForeColor = txt };
             cmbFontName = new ComboBox
@@ -12504,11 +12507,12 @@ namespace WinPanel
             Color initFc = string.IsNullOrEmpty(pickedFontColor) ? panel : Settings.ParseColor(pickedFontColor, panel);
             btnFontColor = new Button
             {
-                Text = string.IsNullOrEmpty(pickedFontColor) ? Loc.S("Default", "По умолчанию") : Loc.S("Change...", "Изменить..."),
+                Text = string.IsNullOrEmpty(pickedFontColor) ? Loc.S("Pick color...", "Выбрать...") : Loc.S("Change...", "Изменить..."),
                 Left = 170,
                 Top = fRow,
-                Width = 140,
-                Height = fh + 10,
+                Width = 170,
+                Height = fh + 12,
+                Padding = new Padding(0),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = initFc,
                 ForeColor = string.IsNullOrEmpty(pickedFontColor) ? txt : (MainForm.IsLightColor(initFc) ? Color.FromArgb(24, 24, 24) : Color.White),
@@ -12531,10 +12535,10 @@ namespace WinPanel
             var btnFontColorReset = new Button
             {
                 Text = Loc.S("Reset", "Сброс"),
-                Left = 318,
+                Left = 348,
                 Top = fRow,
-                Width = 132,
-                Height = fh + 10,
+                Width = 102,
+                Height = fh + 12,
                 FlatStyle = FlatStyle.Flat,
                 BackColor = panel,
                 ForeColor = txt,
@@ -12547,7 +12551,7 @@ namespace WinPanel
                 pickedFontColor = "";
                 btnFontColor.BackColor = panel;
                 btnFontColor.ForeColor = txt;
-                btnFontColor.Text = Loc.S("Default", "По умолчанию");
+                btnFontColor.Text = Loc.S("Pick color...", "Выбрать...");
             };
             this.Controls.Add(lblFontColor);
             this.Controls.Add(btnFontColor);
