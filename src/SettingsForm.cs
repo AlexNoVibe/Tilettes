@@ -83,6 +83,12 @@ namespace WinPanel
         private ComboBox cmbFontGroups;
         private ComboBox cmbFontGroupsStyle;
         private ComboBox cmbFontGroupsAlign;
+        private Button btnGroupBgColor;
+        private string pickedGroupBgColor = "";
+        private NumericUpDown numGroupBgTransparency;
+        private NumericUpDown numGroupBorderWidth;
+        private NumericUpDown numGroupCornerRadius;
+        private CheckBox chkGroupCoverTiles;
 
         private Button btnSave;
         private Button btnCancel;
@@ -559,7 +565,93 @@ namespace WinPanel
             y += 30;
             AddFontRow("UI Font:", y, settings.FontUiSize, settings.FontUiColor, settings.FontUiName,
                 out numFontUiSize, out btnFontUiColor, out cmbFontUi);
+            y += 34;
+
+            y = AddSection("Groups", "Группы", y);
+            var lblGrpBg = new Label { Text = Loc.S("Default background:", "Фон по умолчанию:"), Left = 20, Top = y + 3, Width = 145 };
+            pickedGroupBgColor = settings.GroupDefaultBgColor ?? "";
+            Color initGrpBg = string.IsNullOrEmpty(pickedGroupBgColor) ? panelColor : Settings.ParseColor(pickedGroupBgColor, panelColor);
+            btnGroupBgColor = new Button
+            {
+                Text = string.IsNullOrEmpty(pickedGroupBgColor) ? Loc.S("None", "Нет") : Loc.S("Change...", "Изменить..."),
+                Left = 170,
+                Top = y - 2,
+                Width = 140,
+                Height = 25,
+                Padding = new Padding(0),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = initGrpBg,
+                ForeColor = string.IsNullOrEmpty(pickedGroupBgColor) ? textColor : (initGrpBg.GetBrightness() > 0.55f ? Color.FromArgb(24, 24, 24) : Color.White),
+                Cursor = Cursors.Hand
+            };
+            btnGroupBgColor.FlatAppearance.BorderSize = 0;
+            btnGroupBgColor.Click += (s, e) =>
+            {
+                using (var cd = new ColorDialog { FullOpen = true, Color = Settings.ParseColor(pickedGroupBgColor, panelColor) })
+                {
+                    if (cd.ShowDialog(this) == DialogResult.OK)
+                    {
+                        pickedGroupBgColor = string.Format("{0:X2}{1:X2}{2:X2}", cd.Color.R, cd.Color.G, cd.Color.B);
+                        btnGroupBgColor.BackColor = cd.Color;
+                        btnGroupBgColor.ForeColor = cd.Color.GetBrightness() > 0.55f ? Color.FromArgb(24, 24, 24) : Color.White;
+                        btnGroupBgColor.Text = Loc.S("Change...", "Изменить...");
+                    }
+                }
+            };
+            var btnGroupBgReset = new Button
+            {
+                Text = Loc.S("Clear", "Убрать"),
+                Left = 318,
+                Top = y - 2,
+                Width = 90,
+                Height = 25,
+                Padding = new Padding(0),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = panelColor,
+                ForeColor = textColor,
+                Cursor = Cursors.Hand
+            };
+            btnGroupBgReset.FlatAppearance.BorderSize = 0;
+            btnGroupBgReset.Click += (s, e) =>
+            {
+                pickedGroupBgColor = "";
+                btnGroupBgColor.BackColor = panelColor;
+                btnGroupBgColor.ForeColor = textColor;
+                btnGroupBgColor.Text = Loc.S("None", "Нет");
+            };
+            scrollPanel.Controls.Add(lblGrpBg);
+            scrollPanel.Controls.Add(btnGroupBgColor);
+            scrollPanel.Controls.Add(btnGroupBgReset);
             y += 30;
+
+            var lblGrpTr = new Label { Text = Loc.S("Bg transparency (%):", "Прозрачность фона (%):"), Left = 20, Top = y, Width = 170 };
+            numGroupBgTransparency = new NumericUpDown { Left = 195, Top = y - 2, Width = 80, Minimum = 0, Maximum = 100, Value = Math.Max(0, Math.Min(100, settings.GroupDefaultBgTransparency)), BackColor = panelColor, ForeColor = textColor, BorderStyle = BorderStyle.FixedSingle };
+            scrollPanel.Controls.Add(lblGrpTr);
+            scrollPanel.Controls.Add(numGroupBgTransparency);
+            y += 30;
+
+            var lblGrpBw = new Label { Text = Loc.S("Border (px):", "Толщина рамки (px):"), Left = 20, Top = y, Width = 145 };
+            numGroupBorderWidth = new NumericUpDown { Left = 170, Top = y - 2, Width = 80, Minimum = 0, Maximum = 12, Value = Math.Max(0, Math.Min(12, settings.GroupDefaultBorderWidth)), BackColor = panelColor, ForeColor = textColor, BorderStyle = BorderStyle.FixedSingle };
+            var lblGrpRad = new Label { Text = Loc.S("Corner radius (px):", "Скругление (px):"), Left = 265, Top = y, Width = 135 };
+            numGroupCornerRadius = new NumericUpDown { Left = 405, Top = y - 2, Width = 75, Minimum = 0, Maximum = 40, Value = Math.Max(0, Math.Min(40, settings.GroupDefaultCornerRadius)), BackColor = panelColor, ForeColor = textColor, BorderStyle = BorderStyle.FixedSingle };
+            scrollPanel.Controls.Add(lblGrpBw);
+            scrollPanel.Controls.Add(numGroupBorderWidth);
+            scrollPanel.Controls.Add(lblGrpRad);
+            scrollPanel.Controls.Add(numGroupCornerRadius);
+            y += 30;
+
+            chkGroupCoverTiles = new CheckBox
+            {
+                Text = Loc.S("Group background covers tile background", "Фон группы перекрывает фон плиток"),
+                Left = 20,
+                Top = y,
+                AutoSize = true,
+                Checked = settings.GroupDefaultCoverTiles,
+                ForeColor = textColor
+            };
+            scrollPanel.Controls.Add(chkGroupCoverTiles);
+            y += 28;
+
             AddFontRow(Loc.S("Groups Font:", "Шрифт групп:"), y, settings.FontGroupsSize, settings.FontGroupsColor, settings.FontGroupsName,
                 out numFontGroupsSize, out btnFontGroupsColor, out cmbFontGroups);
             y += 30;
@@ -1243,6 +1335,11 @@ namespace WinPanel
             settings.FontGroupsName = FamilyValue(cmbFontGroups, settings.FontGroupsName);
             settings.FontGroupsStyle = Math.Max(0, Math.Min(3, cmbFontGroupsStyle.SelectedIndex));
             settings.FontGroupsAlign = Math.Max(0, Math.Min(2, cmbFontGroupsAlign.SelectedIndex));
+            settings.GroupDefaultBgColor = pickedGroupBgColor ?? "";
+            settings.GroupDefaultBgTransparency = (int)numGroupBgTransparency.Value;
+            settings.GroupDefaultBorderWidth = (int)numGroupBorderWidth.Value;
+            settings.GroupDefaultCornerRadius = (int)numGroupCornerRadius.Value;
+            settings.GroupDefaultCoverTiles = chkGroupCoverTiles.Checked;
 
             settings.HotkeyWin = chkWinKey.Checked;
             settings.HotkeyStartClick = chkWinClick.Checked;

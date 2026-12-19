@@ -7589,7 +7589,21 @@ namespace WinPanel
                 int totalRows = TotalGridRows;
                 int y = 1; // row 0 would clip the header line above the group
                 foreach (var g in groups) y = Math.Max(y, g.Y + g.H);
-                var grp = new TileGroup { X = 0, Y = Math.Min(y, Math.Max(1, totalRows - 3)), W = Math.Min(8, cols), H = 3 };
+                int defAlpha = !string.IsNullOrEmpty(settings.GroupDefaultBgColor)
+                    ? AuraAlphaOf(Math.Max(0, Math.Min(100, settings.GroupDefaultBgTransparency)))
+                    : 0;
+                var grp = new TileGroup
+                {
+                    X = 0,
+                    Y = Math.Min(y, Math.Max(1, totalRows - 3)),
+                    W = Math.Min(8, cols),
+                    H = 3,
+                    BgColor = settings.GroupDefaultBgColor ?? "",
+                    BgAlpha = defAlpha,
+                    BorderWidth = Math.Max(0, Math.Min(12, settings.GroupDefaultBorderWidth)),
+                    CornerRadius = Math.Max(0, Math.Min(40, settings.GroupDefaultCornerRadius)),
+                    KeepTileBg = !settings.GroupDefaultCoverTiles
+                };
                 groups.Add(grp);
                 records.Save(recordsPath);
                 RenderCurrentFolder(layoutPanel, tabData);

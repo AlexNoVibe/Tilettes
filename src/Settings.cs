@@ -133,6 +133,12 @@ namespace WinPanel
         public string FontGroupsName { get; set; }
         public int FontGroupsStyle { get; set; }
         public int FontGroupsAlign { get; set; }
+        // Default appearance for newly created groups
+        public string GroupDefaultBgColor { get; set; }
+        public int GroupDefaultBgTransparency { get; set; }
+        public int GroupDefaultBorderWidth { get; set; }
+        public int GroupDefaultCornerRadius { get; set; }
+        public bool GroupDefaultCoverTiles { get; set; }
 
         // Full backup every N days (0 = off); stored into autoBackup\ as a zip.
         public int BackupDays { get; set; }
@@ -248,6 +254,11 @@ namespace WinPanel
             FontGroupsName = "Segoe UI";
             FontGroupsStyle = 1;
             FontGroupsAlign = 0;
+            GroupDefaultBgColor = "808080";
+            GroupDefaultBgTransparency = 94;
+            GroupDefaultBorderWidth = 0;
+            GroupDefaultCornerRadius = 8;
+            GroupDefaultCoverTiles = true;
 
             BackupDays = 7;
             LastBackupDate = "";
@@ -482,6 +493,11 @@ namespace WinPanel
                 if (int.TryParse(ini.Read("FontGroupsSize"), out fgs)) s.FontGroupsSize = Math.Max(6, Math.Min(48, fgs));
                 if (int.TryParse(ini.Read("FontGroupsStyle"), out fgs)) s.FontGroupsStyle = Math.Max(0, Math.Min(3, fgs));
                 if (int.TryParse(ini.Read("FontGroupsAlign"), out fgs)) s.FontGroupsAlign = Math.Max(0, Math.Min(2, fgs));
+                val = ini.Read("GroupDefaultBgColor", "Settings", "__MISSING__"); if (val != "__MISSING__") s.GroupDefaultBgColor = val;
+                if (int.TryParse(ini.Read("GroupDefaultBgTransparency"), out fgs)) s.GroupDefaultBgTransparency = Math.Max(0, Math.Min(100, fgs));
+                if (int.TryParse(ini.Read("GroupDefaultBorderWidth"), out fgs)) s.GroupDefaultBorderWidth = Math.Max(0, Math.Min(12, fgs));
+                if (int.TryParse(ini.Read("GroupDefaultCornerRadius"), out fgs)) s.GroupDefaultCornerRadius = Math.Max(0, Math.Min(40, fgs));
+                bool gct; if (bool.TryParse(ini.Read("GroupDefaultCoverTiles"), out gct)) s.GroupDefaultCoverTiles = gct;
 
                 int bd;
                 if (int.TryParse(ini.Read("BackupDays"), out bd)) s.BackupDays = Math.Max(0, Math.Min(365, bd));
@@ -624,6 +640,11 @@ namespace WinPanel
                     "FontGroupsName=" + (FontGroupsName == null ? "Segoe UI" : FontGroupsName),
                     "FontGroupsStyle=" + FontGroupsStyle,
                     "FontGroupsAlign=" + FontGroupsAlign,
+                    "GroupDefaultBgColor=" + (GroupDefaultBgColor == null ? "" : GroupDefaultBgColor),
+                    "GroupDefaultBgTransparency=" + GroupDefaultBgTransparency,
+                    "GroupDefaultBorderWidth=" + GroupDefaultBorderWidth,
+                    "GroupDefaultCornerRadius=" + GroupDefaultCornerRadius,
+                    "GroupDefaultCoverTiles=" + GroupDefaultCoverTiles,
                     "BackupDays=" + BackupDays,
                     "LastBackupDate=" + (LastBackupDate == null ? "" : LastBackupDate),
                     "StartMenuSyncHours=" + StartMenuSyncHours,
