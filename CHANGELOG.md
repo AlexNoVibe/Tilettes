@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.4.0 - 2026-12-19
+
+- **Per-tab colors & backgrounds**: right-click any top tab to set its button color (`Tab color...`) and per-tab panel background color with transparency (`Background color...`).
+- **Active tab highlight**: added `Active tab highlight (%)` in Settings (`0` = default) for stronger visual emphasis on the active tab.
+- **Per-group styling & global group defaults**: right-click any grid group (`Background & frame...`) to customize background color, transparency, border thickness, corner radius, whether group background covers tile backgrounds, and title font (family, size, color, style, alignment). Added a dedicated **Groups** section in Settings with subtle default styling for new groups and a one-time creation hint dialog.
+- **Immediate autostart & Admin task option**: raised Task Scheduler logon task priority (`4`, explicit `PT0S` delay) and moved registration off the startup UI thread; added an **"Install autostart task as Admin..."** button in Settings.
+- **Bug fixes**: keep the main window open when clicking a folder tile with auto-collapse enabled; immediately repaint panel background when deleting a group.
+
+**Full Changelog**: https://github.com/AlexNoVibe/Tilettes/compare/v1.3.0...v1.4.0
+
 ## v1.3.0 - 2026-11-25
 
 - **Redirect `.lnk` links in `ico\`**: adding a shortcut now creates a lightweight `.lnk -> .lnk` redirect instead of duplicating the shortcut file, keeping edits to the original shortcut in sync.
