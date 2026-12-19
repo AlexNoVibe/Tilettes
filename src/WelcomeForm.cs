@@ -377,7 +377,9 @@ namespace WinPanel
         private void SelectLanguage(string code)
         {
             settings.Language = code;
+            settings.SearchLangPair = code;
             Loc.Lang = code;
+            SearchCore.SearchPair = code;
             foreach (var f in flags) { f.Selected = f.Code == code; f.Invalidate(); }
             ApplyLanguage();
         }

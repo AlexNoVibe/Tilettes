@@ -63,7 +63,7 @@ namespace WinPanel
         scrollPanel.Controls.Add(lbl);
         return y + 26;
     }
-        private ComboBox cmbLang;
+        private ComboBox cmbLang, cmbSearchPair;
         private CheckBox chkAutoStart, chkAutoStartMin, chkTrayAlways, chkKeepTab;
 
         private NumericUpDown numFontItemsSize;
@@ -836,6 +836,15 @@ namespace WinPanel
                 if (string.Equals(Loc.Languages[i], settings.Language, StringComparison.OrdinalIgnoreCase)) { langIdx = i; break; }
             cmbLang.SelectedIndex = langIdx;
             Tip(cmbLang, "Interface language", "Язык интерфейса");
+            var lblSearchPair = new Label { Text = Loc.S("Search pair:", "Связка поиска:"), Left = 250, Top = y, Width = 110 };
+            cmbSearchPair = new ComboBox { Left = 365, Top = y - 2, Width = 95, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = panelColor, ForeColor = textColor };
+            foreach (var code in Loc.Languages) cmbSearchPair.Items.Add(SearchCore.PairLabel(code));
+            string pairCode = string.IsNullOrEmpty(settings.SearchLangPair) ? settings.Language : settings.SearchLangPair;
+            int pairIdx = 0;
+            for (int i = 0; i < Loc.Languages.Length; i++)
+                if (string.Equals(Loc.Languages[i], pairCode, StringComparison.OrdinalIgnoreCase)) { pairIdx = i; break; }
+            cmbSearchPair.SelectedIndex = pairIdx;
+            Tip(cmbSearchPair, "Bilingual keyboard-layout search pair (with English)", "Двуязычная связка раскладок для поиска (с английским)");
             y += 30;
 
             // ---- Maintenance: skin, scheduled backup, Start Menu sync ----
@@ -1068,6 +1077,8 @@ namespace WinPanel
             scrollPanel.Controls.Add(chkKeepTab);
             scrollPanel.Controls.Add(lblLang);
             scrollPanel.Controls.Add(cmbLang);
+            scrollPanel.Controls.Add(lblSearchPair);
+            scrollPanel.Controls.Add(cmbSearchPair);
             scrollPanel.Controls.Add(lblHotkey);
             scrollPanel.Controls.Add(txtHotkey);
             scrollPanel.Controls.Add(btnHotkeyClear);
@@ -1345,6 +1356,7 @@ namespace WinPanel
             settings.SearchResultsFontSize = (int)numSearchResultsFont.Value;
             settings.FolderAutoExitSeconds = (int)numFolderExit.Value;
             settings.Language = Loc.Languages[Math.Max(0, Math.Min(Loc.Languages.Length - 1, cmbLang.SelectedIndex))];
+            settings.SearchLangPair = Loc.Languages[Math.Max(0, Math.Min(Loc.Languages.Length - 1, cmbSearchPair.SelectedIndex))];
             settings.AutoStart = chkAutoStart.Checked;
             settings.AutoStartMinimized = chkAutoStartMin.Checked;
             settings.TrayIconAlways = chkTrayAlways.Checked;

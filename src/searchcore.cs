@@ -180,6 +180,7 @@ namespace WinPanel
                 else if (c >= '0' && c <= '9') maskA |= 1UL << (26 + (c - '0'));
                 else if (c >= 'а' && c <= 'я') maskB |= 1UL << (c - 'а');
                 else if (c == 'ё') maskB |= 1UL << 32;
+                else if (c > 127 && char.IsLetter(c)) maskB |= 1UL << (33 + ((int)c % 31));
             }
         }
 
@@ -202,38 +203,172 @@ namespace WinPanel
 
         // ---------- fuzzy + keyboard layout matching ----------
 
+        // Active bilingual search pair code (e.g. "ru", "de", "fr", "en").
+        // Every non-English code pairs that language with English (<CODE>-EN).
+        public static string SearchPair = "ru";
+
+        public static string PairLabel(string code)
+        {
+            string c = string.IsNullOrEmpty(code) ? "en" : code.Trim().ToLowerInvariant();
+            if (c == "en") return "EN";
+            return c.ToUpperInvariant() + "-EN";
+        }
+
         private static readonly string EnKeys = "qwertyuiop[]asdfghjkl;'zxcvbnm,./`";
         private static readonly string RuKeys = "йцукенгшщзхъфывапролджэячсмитьбю.ё";
 
-        public static string Translate(string s, bool toRu)
+        // Layout pairs (src -> dst). Every pair is bidirectional with US QWERTY.
+        private static readonly Dictionary<string, string[]> PairMaps = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "ru", new string[] { EnKeys, RuKeys, RuKeys, EnKeys } },
+            { "de", new string[] {
+                "yz[]';-/\\`", "zyü+öä-ß#^",
+                "zyü+öä-ß#^", "yz[]';-/\\`"
+            } },
+            { "fr", new string[] {
+                "qawz;m,./'[ ]2790".Replace(" ", ""), "aqzwm,;:!ù^$éèçà",
+                "aqzwm,;:!ù^$éèçà", "qawz;m,./'[]2790"
+            } },
+            { "es", new string[] {
+                ";/['", "ñ-`´",
+                "ñ-`´", ";/['"
+            } },
+            { "pt", new string[] {
+                ";/", "ç;",
+                "ç", ";"
+            } },
+            { "it", new string[] {
+                ";'[\\]/", "òàèù+-",
+                "òàèéù+-", ";'[[\\]/"
+            } },
+            { "pl", new string[] {
+                "yz[];'\\", "zyżśłąó",
+                "zyżśłąó", "yz[];'\\"
+            } },
+            { "ja", new string[] {
+                "1234567890-qwertyuiopasdfghjkl;'zxcvbnm,./",
+                "ぬふあうえおやゆよわほたていすかんなにらせちとしはきくまのりれけつさそひこみもねるめ",
+                "ぬふあうえおやゆよわほたていすかんなにらせちとしはきくまのりれけつさそひこみもねるめ",
+                "1234567890-qwertyuiopasdfghjkl;'zxcvbnm,./"
+            } }
+        };
+
+        private static string MapChars(string s, string src, string dst)
         {
             if (string.IsNullOrEmpty(s)) return s;
             var sb = new System.Text.StringBuilder(s.Length);
             foreach (char c in s)
             {
                 char lo = char.ToLowerInvariant(c);
-                int idx = toRu ? EnKeys.IndexOf(lo) : RuKeys.IndexOf(lo);
-                if (idx < 0 || idx >= (toRu ? RuKeys.Length : EnKeys.Length))
+                int idx = src.IndexOf(lo);
+                if (idx < 0 || idx >= dst.Length)
                 {
                     sb.Append(c);
                     continue;
                 }
-                char mapped = toRu ? RuKeys[idx] : EnKeys[idx];
+                char mapped = dst[idx];
                 sb.Append(char.IsUpper(c) ? char.ToUpperInvariant(mapped) : mapped);
             }
             return sb.ToString();
         }
 
+        private static string FoldDiacritics(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return s;
+            var sb = new System.Text.StringBuilder(s.Length);
+            foreach (char c in s)
+            {
+                switch (c)
+                {
+                    case 'ä': case 'á': case 'à': case 'â': case 'ã': case 'ą': sb.Append('a'); break;
+                    case 'ö': case 'ó': case 'ò': case 'ô': case 'õ': sb.Append('o'); break;
+                    case 'ü': case 'ú': case 'ù': case 'û': sb.Append('u'); break;
+                    case 'é': case 'è': case 'ê': case 'ë': case 'ę': sb.Append('e'); break;
+                    case 'í': case 'ì': case 'î': case 'ï': sb.Append('i'); break;
+                    case 'ç': case 'ć': sb.Append('c'); break;
+                    case 'ñ': case 'ń': sb.Append('n'); break;
+                    case 'ł': sb.Append('l'); break;
+                    case 'ś': sb.Append('s'); break;
+                    case 'ź': case 'ż': sb.Append('z'); break;
+                    case 'ß': sb.Append("ss"); break;
+                    case 'œ': sb.Append("oe"); break;
+                    default: sb.Append(c); break;
+                }
+            }
+            return sb.ToString();
+        }
+
+        private static string SwapKana(string s, bool toKatakana)
+        {
+            if (string.IsNullOrEmpty(s)) return s;
+            var sb = new System.Text.StringBuilder(s.Length);
+            foreach (char c in s)
+            {
+                if (toKatakana && c >= '\u3041' && c <= '\u3096') sb.Append((char)(c + 0x60));
+                else if (!toKatakana && c >= '\u30A1' && c <= '\u30F6') sb.Append((char)(c - 0x60));
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private static void AddVariant(List<string> list, string v)
+        {
+            if (!string.IsNullOrEmpty(v) && !list.Contains(v)) list.Add(v);
+        }
+
+        public static string Translate(string s, bool toRu)
+        {
+            return toRu ? MapChars(s, EnKeys, RuKeys) : MapChars(s, RuKeys, EnKeys);
+        }
+
         public static List<string> Variants(string query)
+        {
+            return VariantsForPair(query, SearchPair);
+        }
+
+        public static List<string> Variants(string query, int allowLevel)
+        {
+            return VariantsForPair(query, SearchPair);
+        }
+
+        public static List<string> VariantsForPair(string query, string pair)
         {
             var variants = new List<string>();
             string q = (query ?? "").Trim().ToLowerInvariant();
             if (q.Length == 0) return variants;
-            string v2 = Translate(q, true).ToLowerInvariant();
-            string v3 = Translate(q, false).ToLowerInvariant();
             variants.Add(q);
-            if (v2 != q) variants.Add(v2);
-            if (v3 != q && v3 != v2) variants.Add(v3);
+
+            string p = string.IsNullOrEmpty(pair) ? "ru" : pair.Trim().ToLowerInvariant();
+            if (p == "ja")
+            {
+                string hira = SwapKana(q, false);
+                string kata = SwapKana(q, true);
+                AddVariant(variants, hira);
+                AddVariant(variants, kata);
+                string[] jaMaps;
+                if (PairMaps.TryGetValue("ja", out jaMaps))
+                {
+                    AddVariant(variants, MapChars(hira, jaMaps[0], jaMaps[1]));
+                    AddVariant(variants, SwapKana(MapChars(hira, jaMaps[0], jaMaps[1]), true));
+                    AddVariant(variants, MapChars(hira, jaMaps[2], jaMaps[3]));
+                }
+                return variants;
+            }
+
+            string[] maps;
+            if (PairMaps.TryGetValue(p, out maps))
+            {
+                AddVariant(variants, MapChars(q, maps[0], maps[1]));
+                AddVariant(variants, MapChars(q, maps[2], maps[3]));
+            }
+
+            string folded = FoldDiacritics(q);
+            AddVariant(variants, folded);
+            if (maps != null && folded != q)
+            {
+                AddVariant(variants, MapChars(folded, maps[0], maps[1]));
+                AddVariant(variants, MapChars(folded, maps[2], maps[3]));
+            }
             return variants;
         }
 
@@ -252,19 +387,6 @@ namespace WinPanel
                 if (s > best) best = s;
             }
             return best;
-        }
-
-        public static List<string> Variants(string query, int allowLevel)
-        {
-            var variants = new List<string>();
-            string q = (query ?? "").Trim().ToLowerInvariant();
-            if (q.Length == 0) return variants;
-            string v2 = Translate(q, true).ToLowerInvariant();
-            string v3 = Translate(q, false).ToLowerInvariant();
-            variants.Add(q);
-            if (v2 != q) variants.Add(v2);
-            if (v3 != q && v3 != v2) variants.Add(v3);
-            return variants;
         }
 
         public static int ScoreMeta(List<string> metas, List<string> variants, bool inMeta, bool inPaths, bool inDesc, int allowLevel)

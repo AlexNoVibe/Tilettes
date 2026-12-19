@@ -280,6 +280,7 @@ namespace WinPanel
             // UI language, autostart entry and the "start hidden" mode
             // (used when Windows starts the app with the --minimized argument).
             Loc.Lang = string.IsNullOrEmpty(settings.Language) ? "ru" : settings.Language;
+            SearchCore.SearchPair = string.IsNullOrEmpty(settings.SearchLangPair) ? Loc.Lang : settings.SearchLangPair;
             bool autoStartEnabled = settings.AutoStart, autoStartMin = settings.AutoStartMinimized;
             try { System.Threading.ThreadPool.QueueUserWorkItem(_ => { try { AutoStart.Apply(autoStartEnabled, autoStartMin); } catch { } }); } catch { }
             bool startHidden = false;
@@ -1165,6 +1166,7 @@ namespace WinPanel
                     this.Font = mainFont;
                     ApplyHotkey();
                     Loc.Lang = string.IsNullOrEmpty(settings.Language) ? "ru" : settings.Language;
+            SearchCore.SearchPair = string.IsNullOrEmpty(settings.SearchLangPair) ? Loc.Lang : settings.SearchLangPair;
                     EnsureRealStartTile(); // re-label the built-in tile for the new language
                     bool autoStartEnabled = settings.AutoStart, autoStartMin = settings.AutoStartMinimized;
             try { System.Threading.ThreadPool.QueueUserWorkItem(_ => { try { AutoStart.Apply(autoStartEnabled, autoStartMin); } catch { } }); } catch { }
@@ -1291,6 +1293,7 @@ namespace WinPanel
                 settings.Save(settingsPath);
 
                 Loc.Lang = string.IsNullOrEmpty(settings.Language) ? "ru" : settings.Language;
+            SearchCore.SearchPair = string.IsNullOrEmpty(settings.SearchLangPair) ? Loc.Lang : settings.SearchLangPair;
                 ApplyThemeColors();
                 mainFont = Settings.MakeFont(settings.FontUiName, settings.FontUiSize);
                 this.Font = mainFont;

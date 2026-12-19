@@ -73,6 +73,8 @@ namespace WinPanel
 
         // UI language: "ru" or "en"
         public string Language { get; set; }
+        // Bilingual search layout pair code (paired with English, e.g. "ru" -> RU-EN, "de" -> DE-EN)
+        public string SearchLangPair { get; set; }
 
         // Autostart / window behaviour
         public bool AutoStart { get; set; }
@@ -210,6 +212,7 @@ namespace WinPanel
             FolderOpenProgram = "";
             FolderConsole = "";
             Language = "ru";
+            SearchLangPair = "ru";
             AutoStart = false;
             AutoStartMinimized = false;
             TrayIconAlways = true;
@@ -445,6 +448,9 @@ namespace WinPanel
                 if (fcon != null) s.FolderConsole = fcon;
                 string lang = ini.Read("Language");
                 if (Loc.IsSupported(lang)) s.Language = lang.ToLowerInvariant();
+                string slp = ini.Read("SearchLangPair");
+                if (Loc.IsSupported(slp)) s.SearchLangPair = slp.ToLowerInvariant();
+                else s.SearchLangPair = s.Language;
                 bool astr, astrm, tray, ktab;
                 if (bool.TryParse(ini.Read("AutoStart"), out astr)) s.AutoStart = astr;
                 if (bool.TryParse(ini.Read("AutoStartMinimized"), out astrm)) s.AutoStartMinimized = astrm;
@@ -605,6 +611,7 @@ namespace WinPanel
                     "FolderOpenProgram=" + (FolderOpenProgram ?? ""),
                     "FolderConsole=" + (FolderConsole ?? ""),
                     "Language=" + (string.IsNullOrEmpty(Language) ? "ru" : Language),
+                    "SearchLangPair=" + (string.IsNullOrEmpty(SearchLangPair) ? (string.IsNullOrEmpty(Language) ? "ru" : Language) : SearchLangPair),
                     "AutoStart=" + AutoStart,
                     "AutoStartMinimized=" + AutoStartMinimized,
                     "TrayIconAlways=" + TrayIconAlways,
