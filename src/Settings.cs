@@ -257,8 +257,8 @@ namespace WinPanel
             FontGroupsAlign = 0;
             GroupDefaultBgColor = "808080";
             GroupDefaultBgTransparency = 94;
-            GroupDefaultBorderWidth = 0;
-            GroupDefaultCornerRadius = 8;
+            GroupDefaultBorderWidth = 2;
+            GroupDefaultCornerRadius = 12;
             GroupDefaultCoverTiles = true;
             HideGroupCreateHint = false;
 
