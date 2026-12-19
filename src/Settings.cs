@@ -139,6 +139,7 @@ namespace WinPanel
         public int GroupDefaultBorderWidth { get; set; }
         public int GroupDefaultCornerRadius { get; set; }
         public bool GroupDefaultCoverTiles { get; set; }
+        public bool HideGroupCreateHint { get; set; }
 
         // Full backup every N days (0 = off); stored into autoBackup\ as a zip.
         public int BackupDays { get; set; }
@@ -259,6 +260,7 @@ namespace WinPanel
             GroupDefaultBorderWidth = 0;
             GroupDefaultCornerRadius = 8;
             GroupDefaultCoverTiles = true;
+            HideGroupCreateHint = false;
 
             BackupDays = 7;
             LastBackupDate = "";
@@ -498,6 +500,7 @@ namespace WinPanel
                 if (int.TryParse(ini.Read("GroupDefaultBorderWidth"), out fgs)) s.GroupDefaultBorderWidth = Math.Max(0, Math.Min(12, fgs));
                 if (int.TryParse(ini.Read("GroupDefaultCornerRadius"), out fgs)) s.GroupDefaultCornerRadius = Math.Max(0, Math.Min(40, fgs));
                 bool gct; if (bool.TryParse(ini.Read("GroupDefaultCoverTiles"), out gct)) s.GroupDefaultCoverTiles = gct;
+                if (bool.TryParse(ini.Read("HideGroupCreateHint"), out gct)) s.HideGroupCreateHint = gct;
 
                 int bd;
                 if (int.TryParse(ini.Read("BackupDays"), out bd)) s.BackupDays = Math.Max(0, Math.Min(365, bd));
@@ -645,6 +648,7 @@ namespace WinPanel
                     "GroupDefaultBorderWidth=" + GroupDefaultBorderWidth,
                     "GroupDefaultCornerRadius=" + GroupDefaultCornerRadius,
                     "GroupDefaultCoverTiles=" + GroupDefaultCoverTiles,
+                    "HideGroupCreateHint=" + HideGroupCreateHint,
                     "BackupDays=" + BackupDays,
                     "LastBackupDate=" + (LastBackupDate == null ? "" : LastBackupDate),
                     "StartMenuSyncHours=" + StartMenuSyncHours,

@@ -7607,6 +7607,14 @@ namespace WinPanel
                 groups.Add(grp);
                 records.Save(recordsPath);
                 RenderCurrentFolder(layoutPanel, tabData);
+                if (!settings.HideGroupCreateHint)
+                {
+                    if (GroupHintDialog.Show(this))
+                    {
+                        settings.HideGroupCreateHint = true;
+                        settings.Save(settingsPath);
+                    }
+                }
                 foreach (Control c in layoutPanel.Controls)
                 {
                     var part = c as GroupPart;
@@ -12762,6 +12770,123 @@ namespace WinPanel
                 grp.FontAlign = dlg.resultFontAlign;
                 grp.FontColor = dlg.resultFontColor;
                 return true;
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            using (var pen = new Pen(Color.FromArgb(120, this.ForeColor)))
+                e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+        }
+    }
+
+    // Themed popup shown when creating a group, reminding that groups are
+    // moved/resized only in the red checkmark mode, with Close / Don't show again.
+    public class GroupHintDialog : Form
+    {
+        private bool dontShowAgain;
+
+        [System.Runtime.InteropServices.DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
+        private static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
+
+        private GroupHintDialog()
+        {
+            Settings st = MainForm.CurrentSettings;
+            Color bg = UiPalette.Bg;
+            Color panel = UiPalette.Panel;
+            Color txt = UiPalette.Text;
+            Color dim = UiPalette.Dim;
+
+            this.FormBorderStyle = FormBorderStyle.None;
+            this.StartPosition = FormStartPosition.CenterParent;
+            this.ShowInTaskbar = false;
+            this.MaximizeBox = false;
+            this.MinimizeBox = false;
+            this.BackColor = bg;
+            this.ForeColor = txt;
+            if (st != null) this.Font = Settings.MakeFont(st.FontUiName, st.FontUiSize);
+
+            int fh = this.Font.Height;
+            Font titleFont = Settings.MakeFont(st != null ? st.FontUiName : "Segoe UI", (st != null ? st.FontUiSize : 9) + 1, FontStyle.Bold);
+            var title = new Label
+            {
+                Text = Loc.S("Group created", "Группа создана"),
+                Left = 20,
+                Top = 14,
+                Width = 420,
+                Height = titleFont.Height + 6,
+                Font = titleFont
+            };
+            this.Controls.Add(title);
+
+            string bodyText = Loc.S(
+                "Important: groups can be moved and resized only when the checkmark button is RED (selection mode).\n\nDrag the group header to move it with its tiles, use the menu on the right of the header for size, or right-click the group for background, border, and font.",
+                "Важно: передвигать и изменять размер группы можно только в режиме, когда галочка КРАСНАЯ (режим выделения).\n\nПеретаскивайте заголовок группы, чтобы двигать её вместе с плитками, меню справа в заголовке — для размера, ПКМ по группе — для фона, рамки и шрифта.");
+            int bodyH = TextRenderer.MeasureText(bodyText, this.Font, new Size(420, 10000), TextFormatFlags.WordBreak).Height + 8;
+            var body = new Label
+            {
+                Text = bodyText,
+                Left = 20,
+                Top = title.Bottom + 8,
+                Width = 420,
+                Height = bodyH,
+                ForeColor = dim
+            };
+            this.Controls.Add(body);
+
+            int btnH = fh + 14;
+            int btnTop = body.Bottom + 16;
+            this.ClientSize = new Size(460, btnTop + btnH + 16);
+            this.Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
+
+            var btnDontShow = new Button
+            {
+                Text = Loc.S("Close and don't show again", "Закрыть и больше не показывать"),
+                Left = 20,
+                Top = btnTop,
+                Width = 285,
+                Height = btnH,
+                Padding = new Padding(0),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = panel,
+                ForeColor = txt,
+                Cursor = Cursors.Hand
+            };
+            btnDontShow.FlatAppearance.BorderSize = 0;
+            btnDontShow.FlatAppearance.MouseOverBackColor = UiPalette.Hover;
+            btnDontShow.Click += (s, e) => { dontShowAgain = true; this.Close(); };
+
+            var btnClose = new Button
+            {
+                Text = Loc.S("Close", "Закрыть"),
+                Left = 315,
+                Top = btnTop,
+                Width = 125,
+                Height = btnH,
+                Padding = new Padding(0),
+                DialogResult = DialogResult.OK,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = panel,
+                ForeColor = txt,
+                Cursor = Cursors.Hand
+            };
+            btnClose.FlatAppearance.BorderSize = 0;
+            btnClose.FlatAppearance.MouseOverBackColor = UiPalette.Hover;
+            btnClose.Click += (s, e) => { this.Close(); };
+
+            this.Controls.Add(btnDontShow);
+            this.Controls.Add(btnClose);
+            this.AcceptButton = btnClose;
+            this.CancelButton = btnClose;
+        }
+
+        public static new bool Show(IWin32Window owner)
+        {
+            using (var dlg = new GroupHintDialog())
+            {
+                dlg.ShowDialog(owner);
+                return dlg.dontShowAgain;
             }
         }
 
