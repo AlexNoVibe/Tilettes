@@ -12459,13 +12459,15 @@ namespace WinPanel
             };
             this.Controls.Add(chkCoverTiles);
 
-            int fRow1 = chkCoverTiles.Bottom + 8;
-            var lblFont = new Label { Text = Loc.S("Title font:", "Шрифт:"), Left = 20, Top = fRow1 + 3, Width = 70, Height = fh + 2, ForeColor = txt };
+            int fRow = chkCoverTiles.Bottom + 10;
+            int rowStep = Math.Max(28, fh + 14);
+
+            var lblFont = new Label { Text = Loc.S("Title font:", "Шрифт заголовка:"), Left = 20, Top = fRow + 3, Width = 145, Height = fh + 2, ForeColor = txt };
             cmbFontName = new ComboBox
             {
-                Left = 92,
-                Top = fRow1,
-                Width = 190,
+                Left = 170,
+                Top = fRow,
+                Width = 280,
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = panel,
                 ForeColor = txt,
@@ -12476,12 +12478,16 @@ namespace WinPanel
             string curFn = grp != null ? (grp.FontName ?? "") : "";
             int fnIdx = string.IsNullOrEmpty(curFn) ? 0 : cmbFontName.Items.IndexOf(curFn);
             cmbFontName.SelectedIndex = fnIdx >= 0 ? fnIdx : 0;
+            this.Controls.Add(lblFont);
+            this.Controls.Add(cmbFontName);
+            fRow += rowStep;
 
+            var lblFontSize = new Label { Text = Loc.S("Font size (0=def):", "Размер (0=по умолч.):"), Left = 20, Top = fRow + 3, Width = 145, Height = fh + 2, ForeColor = txt };
             numFontSize = new NumericUpDown
             {
-                Left = 290,
-                Top = fRow1,
-                Width = 65,
+                Left = 170,
+                Top = fRow,
+                Width = 100,
                 Minimum = 0,
                 Maximum = 48,
                 Value = grp != null ? Math.Max(0, Math.Min(48, grp.FontSize)) : 0,
@@ -12489,18 +12495,23 @@ namespace WinPanel
                 ForeColor = txt,
                 BorderStyle = BorderStyle.FixedSingle
             };
+            this.Controls.Add(lblFontSize);
+            this.Controls.Add(numFontSize);
+            fRow += rowStep;
 
+            var lblFontColor = new Label { Text = Loc.S("Font color:", "Цвет шрифта:"), Left = 20, Top = fRow + 4, Width = 145, Height = fh + 2, ForeColor = txt };
             pickedFontColor = grp != null ? (grp.FontColor ?? "") : "";
+            Color initFc = string.IsNullOrEmpty(pickedFontColor) ? panel : Settings.ParseColor(pickedFontColor, panel);
             btnFontColor = new Button
             {
-                Text = Loc.S("Color", "Цвет"),
-                Left = 363,
-                Top = fRow1 - 1,
-                Width = 87,
-                Height = numFontSize.Height + 2,
+                Text = string.IsNullOrEmpty(pickedFontColor) ? Loc.S("Default", "По умолчанию") : Loc.S("Change...", "Изменить..."),
+                Left = 170,
+                Top = fRow,
+                Width = 140,
+                Height = fh + 10,
                 FlatStyle = FlatStyle.Flat,
-                BackColor = string.IsNullOrEmpty(pickedFontColor) ? panel : Settings.ParseColor(pickedFontColor, panel),
-                ForeColor = txt,
+                BackColor = initFc,
+                ForeColor = string.IsNullOrEmpty(pickedFontColor) ? txt : (MainForm.IsLightColor(initFc) ? Color.FromArgb(24, 24, 24) : Color.White),
                 Cursor = Cursors.Hand
             };
             btnFontColor.FlatAppearance.BorderSize = 0;
@@ -12513,30 +12524,42 @@ namespace WinPanel
                         pickedFontColor = MainForm.AuraToRgbString(cd.Color);
                         btnFontColor.BackColor = cd.Color;
                         btnFontColor.ForeColor = MainForm.IsLightColor(cd.Color) ? Color.FromArgb(24, 24, 24) : Color.White;
+                        btnFontColor.Text = Loc.S("Change...", "Изменить...");
                     }
                 }
             };
-            btnFontColor.MouseUp += (s, e) =>
+            var btnFontColorReset = new Button
             {
-                if (e.Button == MouseButtons.Right)
-                {
-                    pickedFontColor = "";
-                    btnFontColor.BackColor = panel;
-                    btnFontColor.ForeColor = txt;
-                }
+                Text = Loc.S("Reset", "Сброс"),
+                Left = 318,
+                Top = fRow,
+                Width = 132,
+                Height = fh + 10,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = panel,
+                ForeColor = txt,
+                Cursor = Cursors.Hand
             };
-            this.Controls.Add(lblFont);
-            this.Controls.Add(cmbFontName);
-            this.Controls.Add(numFontSize);
+            btnFontColorReset.FlatAppearance.BorderSize = 0;
+            btnFontColorReset.FlatAppearance.MouseOverBackColor = UiPalette.Hover;
+            btnFontColorReset.Click += (s, e) =>
+            {
+                pickedFontColor = "";
+                btnFontColor.BackColor = panel;
+                btnFontColor.ForeColor = txt;
+                btnFontColor.Text = Loc.S("Default", "По умолчанию");
+            };
+            this.Controls.Add(lblFontColor);
             this.Controls.Add(btnFontColor);
+            this.Controls.Add(btnFontColorReset);
+            fRow += rowStep + 4;
 
-            int fRow2 = fRow1 + 30;
-            var lblStyleAlign = new Label { Text = Loc.S("Style / Pos:", "Стиль / Поз.:"), Left = 20, Top = fRow2 + 3, Width = 95, Height = fh + 2, ForeColor = txt };
+            var lblStyle = new Label { Text = Loc.S("Font style:", "Стиль шрифта:"), Left = 20, Top = fRow + 3, Width = 145, Height = fh + 2, ForeColor = txt };
             cmbFontStyle = new ComboBox
             {
-                Left = 120,
-                Top = fRow2,
-                Width = 160,
+                Left = 170,
+                Top = fRow,
+                Width = 280,
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = panel,
                 ForeColor = txt,
@@ -12551,12 +12574,16 @@ namespace WinPanel
             });
             string curFs = grp != null ? (grp.FontStyle ?? "") : "";
             cmbFontStyle.SelectedIndex = curFs == "Regular" ? 1 : curFs == "Bold" ? 2 : curFs == "Italic" ? 3 : curFs == "BoldItalic" ? 4 : 0;
+            this.Controls.Add(lblStyle);
+            this.Controls.Add(cmbFontStyle);
+            fRow += rowStep;
 
+            var lblAlign = new Label { Text = Loc.S("Title alignment:", "Положение текста:"), Left = 20, Top = fRow + 3, Width = 145, Height = fh + 2, ForeColor = txt };
             cmbFontAlign = new ComboBox
             {
-                Left = 290,
-                Top = fRow2,
-                Width = 160,
+                Left = 170,
+                Top = fRow,
+                Width = 280,
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = panel,
                 ForeColor = txt,
@@ -12570,11 +12597,8 @@ namespace WinPanel
             });
             string curFa = grp != null ? (grp.FontAlign ?? "") : "";
             cmbFontAlign.SelectedIndex = curFa == "Left" ? 1 : curFa == "Center" ? 2 : curFa == "Right" ? 3 : 0;
-
-            this.Controls.Add(lblStyleAlign);
-            this.Controls.Add(cmbFontStyle);
+            this.Controls.Add(lblAlign);
             this.Controls.Add(cmbFontAlign);
-
             Color existing;
             if (grp != null && MainForm.TryGetAura(grp.BgColor, out existing))
             {
@@ -12594,7 +12618,7 @@ namespace WinPanel
             UpdateTransparencyLabel();
 
             int btnH = fh + 12;
-            int btnTop = cmbFontStyle.Bottom + 16;
+            int btnTop = cmbFontAlign.Bottom + 16;
             this.ClientSize = new Size(470, btnTop + btnH + 16);
             this.Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
 
