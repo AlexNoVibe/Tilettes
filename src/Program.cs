@@ -7225,6 +7225,7 @@ namespace WinPanel
             UpdateGridScrollArea(layoutPanel, tabData);
             var scrollPanel = layoutPanel as ScrollPanel;
             if (scrollPanel != null) scrollPanel.EnsureThumb(); // overlay survives Controls.Clear
+            layoutPanel.Invalidate(true);
         }
 
         // ---- Grid occupancy helpers ----
@@ -7607,18 +7608,24 @@ namespace WinPanel
                 groups.Add(grp);
                 records.Save(recordsPath);
                 RenderCurrentFolder(layoutPanel, tabData);
-                if (!settings.HideGroupCreateHint)
-                {
-                    if (GroupHintDialog.Show(this))
-                    {
-                        settings.HideGroupCreateHint = true;
-                        settings.Save(settingsPath);
-                    }
-                }
                 foreach (Control c in layoutPanel.Controls)
                 {
                     var part = c as GroupPart;
-                    if (part != null && part.Kind == 0 && ReferenceEquals(part.Owner.Group, grp)) part.Owner.BeginEdit();
+                    if (part != null && part.Kind == 0 && ReferenceEquals(part.Owner.Group, grp))
+                    {
+                        if (!settings.HideGroupCreateHint)
+                        {
+                            part.Owner.OnAfterCreateName = () =>
+                            {
+                                if (!settings.HideGroupCreateHint && GroupHintDialog.Show(this))
+                                {
+                                    settings.HideGroupCreateHint = true;
+                                    settings.Save(settingsPath);
+                                }
+                            };
+                        }
+                        part.Owner.BeginEdit();
+                    }
                 }
             }
             catch (Exception ex) { AppLog.Write("CreateGroup", ex); }
@@ -7632,6 +7639,7 @@ namespace WinPanel
                 tabData.EnsureGroups().Remove(grp);
                 records.Save(recordsPath);
                 RenderCurrentFolder(layoutPanel, tabData);
+                layoutPanel.Invalidate(true);
             }
             catch (Exception ex) { AppLog.Write("DeleteTileGroup", ex); }
         }
@@ -10158,6 +10166,7 @@ namespace WinPanel
         public Func<int> GetRows;
         public Action SaveAndRelayout; // save + tile reflow + panel invalidate
         public Action DeleteAction;
+        public Action OnAfterCreateName;
         // True while the panel is in the red multi-select edit state: group
         // reveal, rename, the size menu and the header drag exist only there.
         // In every other state the group is invisible - the header strip is a
@@ -10638,6 +10647,8 @@ namespace WinPanel
             var box = nameBox;
             if (box == null) return;
             nameBox = null;
+            var onHint = OnAfterCreateName;
+            OnAfterCreateName = null;
             if (commit)
             {
                 Group.Name = box.Text.Trim();
@@ -10646,6 +10657,7 @@ namespace WinPanel
             header.Controls.Remove(box);
             box.Dispose();
             InvalidateAll();
+            if (commit && onHint != null) onHint();
         }
     }
 
@@ -12823,13 +12835,21 @@ namespace WinPanel
             string bodyText = Loc.S(
                 "Important: groups can be moved and resized only when the checkmark button is RED (selection mode).\n\nDrag the group header to move it with its tiles, use the menu on the right of the header for size, or right-click the group for background, border, and font.",
                 "Важно: передвигать и изменять размер группы можно только в режиме, когда галочка КРАСНАЯ (режим выделения).\n\nПеретаскивайте заголовок группы, чтобы двигать её вместе с плитками, меню справа в заголовке — для размера, ПКМ по группе — для фона, рамки и шрифта.");
-            int bodyH = TextRenderer.MeasureText(bodyText, this.Font, new Size(420, 10000), TextFormatFlags.WordBreak).Height + 8;
+            string dontShowText = Loc.S("Close and don't show again", "Закрыть и больше не показывать");
+            string closeText = Loc.S("Close", "Закрыть");
+            int btnDontShowW = Math.Max(310, TextRenderer.MeasureText(dontShowText, this.Font).Width + 28);
+            int btnCloseW = Math.Max(110, TextRenderer.MeasureText(closeText, this.Font).Width + 28);
+            int dlgW = Math.Max(500, 20 + btnDontShowW + 12 + btnCloseW + 20);
+            int contentW = dlgW - 40;
+
+            title.Width = contentW;
+            int bodyH = TextRenderer.MeasureText(bodyText, this.Font, new Size(contentW, 10000), TextFormatFlags.WordBreak).Height + 8;
             var body = new Label
             {
                 Text = bodyText,
                 Left = 20,
                 Top = title.Bottom + 8,
-                Width = 420,
+                Width = contentW,
                 Height = bodyH,
                 ForeColor = dim
             };
@@ -12837,15 +12857,15 @@ namespace WinPanel
 
             int btnH = fh + 14;
             int btnTop = body.Bottom + 16;
-            this.ClientSize = new Size(460, btnTop + btnH + 16);
+            this.ClientSize = new Size(dlgW, btnTop + btnH + 16);
             this.Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
 
             var btnDontShow = new Button
             {
-                Text = Loc.S("Close and don't show again", "Закрыть и больше не показывать"),
+                Text = dontShowText,
                 Left = 20,
                 Top = btnTop,
-                Width = 285,
+                Width = btnDontShowW,
                 Height = btnH,
                 Padding = new Padding(0),
                 FlatStyle = FlatStyle.Flat,
@@ -12859,10 +12879,10 @@ namespace WinPanel
 
             var btnClose = new Button
             {
-                Text = Loc.S("Close", "Закрыть"),
-                Left = 315,
+                Text = closeText,
+                Left = dlgW - 20 - btnCloseW,
                 Top = btnTop,
-                Width = 125,
+                Width = btnCloseW,
                 Height = btnH,
                 Padding = new Padding(0),
                 DialogResult = DialogResult.OK,
