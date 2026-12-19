@@ -243,10 +243,10 @@ namespace WinPanel
             FontUiSize = 14;
             FontUiColor = "";
             FontUiName = "Segoe UI";
-            FontGroupsSize = 10;
+            FontGroupsSize = 14;
             FontGroupsColor = "";
             FontGroupsName = "Segoe UI";
-            FontGroupsStyle = 0;
+            FontGroupsStyle = 1;
             FontGroupsAlign = 0;
 
             BackupDays = 7;

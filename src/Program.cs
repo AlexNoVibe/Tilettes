@@ -12139,11 +12139,11 @@ namespace WinPanel
             this.ClientSize = new Size(470, btnTop + btnH + 16);
             this.Region = System.Drawing.Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
 
-            var reset = new Button { Text = Loc.S("Reset", "Сбросить"), Left = 20, Top = btnTop, Width = 95, Height = btnH, FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
+            var reset = new Button { Text = Loc.S("Reset", "Сбросить"), Left = 20, Top = btnTop, Width = 120, Height = btnH, Padding = new Padding(0), FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
             reset.FlatAppearance.BorderSize = 0;
             reset.FlatAppearance.MouseOverBackColor = UiPalette.Hover;
             reset.Click += (s, e) => { resetRequested = true; this.Close(); };
-            var cancel = new Button { Text = Loc.S("Cancel", "Отмена"), Left = 250, Top = btnTop, Width = 95, Height = btnH, DialogResult = DialogResult.Cancel, FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
+            var cancel = new Button { Text = Loc.S("Cancel", "Отмена"), Left = 248, Top = btnTop, Width = 98, Height = btnH, Padding = new Padding(0), DialogResult = DialogResult.Cancel, FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
             cancel.FlatAppearance.BorderSize = 0;
             cancel.FlatAppearance.MouseOverBackColor = UiPalette.Hover;
             var ok = new Button { Text = Loc.S("OK", "ОК"), Left = 355, Top = btnTop, Width = 95, Height = btnH, DialogResult = DialogResult.OK, FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
@@ -12626,11 +12626,11 @@ namespace WinPanel
             this.ClientSize = new Size(470, btnTop + btnH + 16);
             this.Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
 
-            var reset = new Button { Text = Loc.S("Reset", "Сбросить"), Left = 20, Top = btnTop, Width = 95, Height = btnH, FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
+            var reset = new Button { Text = Loc.S("Reset", "Сбросить"), Left = 20, Top = btnTop, Width = 120, Height = btnH, Padding = new Padding(0), FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
             reset.FlatAppearance.BorderSize = 0;
             reset.FlatAppearance.MouseOverBackColor = UiPalette.Hover;
             reset.Click += (s, e) => { resetRequested = true; this.Close(); };
-            var cancel = new Button { Text = Loc.S("Cancel", "Отмена"), Left = 250, Top = btnTop, Width = 95, Height = btnH, DialogResult = DialogResult.Cancel, FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
+            var cancel = new Button { Text = Loc.S("Cancel", "Отмена"), Left = 248, Top = btnTop, Width = 98, Height = btnH, Padding = new Padding(0), DialogResult = DialogResult.Cancel, FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
             cancel.FlatAppearance.BorderSize = 0;
             cancel.FlatAppearance.MouseOverBackColor = UiPalette.Hover;
             var ok = new Button { Text = Loc.S("OK", "ОК"), Left = 355, Top = btnTop, Width = 95, Height = btnH, DialogResult = DialogResult.OK, FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
