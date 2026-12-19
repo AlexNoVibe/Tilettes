@@ -785,7 +785,41 @@ namespace WinPanel
             Tip(chkAutoStart, "Start Tilettes automatically when Windows starts", "Запускать Плиточки автоматически при старте Windows");
             chkAutoStartMin = new CheckBox { Text = "After autostart - go to tray", Left = 240, Top = y, Width = 225, Checked = settings.AutoStartMinimized, ForeColor = textColor };
             Tip(chkAutoStartMin, "After autostart only the tray icon is shown", "После автозапуска показывать только значок в трее");
-            y += 26;
+            y += 28;
+            var btnAutoStartAdmin = new Button
+            {
+                Text = Loc.S("Install autostart task as Admin...", "Установить задачу с правами админа..."),
+                Left = 20,
+                Top = y,
+                Width = 340,
+                Height = 26,
+                Padding = new Padding(0),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = panelColor,
+                ForeColor = textColor,
+                Cursor = Cursors.Hand
+            };
+            btnAutoStartAdmin.FlatAppearance.BorderSize = 0;
+            btnAutoStartAdmin.FlatAppearance.MouseOverBackColor = UiPalette.Hover;
+            Tip(btnAutoStartAdmin,
+                "Register the autostart task with administrator rights (UAC prompt once; app will start elevated on logon)",
+                "Установить задачу автозапуска с правами администратора (запрос UAC один раз; программа будет запускаться с правами админа)");
+            btnAutoStartAdmin.Click += (s, e) =>
+            {
+                bool cancelled;
+                bool ok = AutoStart.InstallElevatedTask(chkAutoStartMin.Checked, out cancelled);
+                if (ok)
+                {
+                    chkAutoStart.Checked = true;
+                    ConfirmDialog.ShowInfo(this, Loc.S("Autostart task installed with administrator rights.", "Задача автозапуска установлена с правами администратора."));
+                }
+                else if (!cancelled)
+                {
+                    ConfirmDialog.ShowInfo(this, Loc.S("Failed to install autostart task as administrator. See log.txt.", "Не удалось установить задачу с правами администратора. Подробности в log.txt."));
+                }
+            };
+            scrollPanel.Controls.Add(btnAutoStartAdmin);
+            y += 32;
             chkMinimizeToTray = new CheckBox { Text = "Minimize instead of close", Left = 20, Top = y, Width = 215, Checked = settings.MinimizeToTray, ForeColor = textColor };
             Tip(chkMinimizeToTray, "The close button hides the panel to the tray instead of exiting", "Кнопка закрытия прячет панель в трей вместо выхода");
             chkTrayAlways = new CheckBox { Text = "Always keep tray icon", Left = 240, Top = y, Width = 225, Checked = settings.TrayIconAlways, ForeColor = textColor };

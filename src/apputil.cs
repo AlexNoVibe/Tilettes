@@ -20,6 +20,7 @@ namespace WinPanel
         private const int TaskCreateOrUpdate = 6;
         private const int TaskLogonInteractiveToken = 3;
         private const int TaskRunLevelLua = 0;
+        private const int TaskRunLevelHighest = 1;
         private const int TaskInstancesIgnoreNew = 2;
         private const int TaskPriorityAboveNormal = 4; // Windows default is 7 (Below Normal / throttled on logon)
         private static readonly object applyLock = new object();
@@ -30,7 +31,7 @@ namespace WinPanel
             {
                 try
                 {
-                    if (ApplyScheduledTask(enabled, minimized))
+                    if (ApplyScheduledTask(enabled, minimized, false))
                     {
                         RemoveRegistryRun();
                         return;
@@ -45,7 +46,77 @@ namespace WinPanel
             }
         }
 
-        private static bool ApplyScheduledTask(bool enabled, bool minimized)
+        public static bool ApplyScheduledTaskElevated(bool minimized)
+        {
+            lock (applyLock)
+            {
+                try
+                {
+                    if (ApplyScheduledTask(true, minimized, true))
+                    {
+                        RemoveRegistryRun();
+                        return true;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Write("AutoStart elevated TaskScheduler failed", ex);
+                }
+                return false;
+            }
+        }
+
+        public static bool IsElevated()
+        {
+            try
+            {
+                using (var id = System.Security.Principal.WindowsIdentity.GetCurrent())
+                {
+                    var p = new System.Security.Principal.WindowsPrincipal(id);
+                    return p.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+                }
+            }
+            catch { return false; }
+        }
+
+        // Installs the logon task with Highest (administrator) run level,
+        // prompting UAC once if the current process is not elevated.
+        public static bool InstallElevatedTask(bool minimized, out bool cancelled)
+        {
+            cancelled = false;
+            if (IsElevated()) return ApplyScheduledTaskElevated(minimized);
+            try
+            {
+                string exe = System.Windows.Forms.Application.ExecutablePath;
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = exe,
+                    Arguments = "--install-admin-autostart" + (minimized ? " --minimized" : ""),
+                    WorkingDirectory = System.IO.Path.GetDirectoryName(exe) ?? "",
+                    UseShellExecute = true,
+                    Verb = "runas"
+                };
+                using (var proc = System.Diagnostics.Process.Start(psi))
+                {
+                    if (proc == null) return false;
+                    proc.WaitForExit();
+                    return proc.ExitCode == 0;
+                }
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                if (ex.NativeErrorCode == 1223) cancelled = true; // ERROR_CANCELLED (UAC declined)
+                else AppLog.Write("AutoStart InstallElevatedTask", ex);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("AutoStart InstallElevatedTask", ex);
+                return false;
+            }
+        }
+
+        private static bool ApplyScheduledTask(bool enabled, bool minimized, bool highest)
         {
             Type serviceType = Type.GetTypeFromProgID("Schedule.Service");
             if (serviceType == null) return false;
@@ -68,7 +139,7 @@ namespace WinPanel
                 string workDir = System.IO.Path.GetDirectoryName(exe) ?? "";
                 string userId = GetCurrentUserName();
 
-                if (IsTaskUpToDate(folder, ValueName, exe, args, workDir, userId))
+                if (IsTaskUpToDate(folder, ValueName, exe, args, workDir, userId, highest))
                     return true;
 
                 dynamic td = service.NewTask(0);
@@ -77,7 +148,7 @@ namespace WinPanel
                 if (!string.IsNullOrEmpty(userId))
                     td.Principal.UserId = userId;
                 td.Principal.LogonType = TaskLogonInteractiveToken;
-                td.Principal.RunLevel = TaskRunLevelLua;
+                td.Principal.RunLevel = highest ? TaskRunLevelHighest : TaskRunLevelLua;
 
                 td.Settings.Enabled = true;
                 td.Settings.DisallowStartIfOnBatteries = false;
@@ -117,7 +188,7 @@ namespace WinPanel
             }
         }
 
-        private static bool IsTaskUpToDate(dynamic folder, string taskName, string exe, string args, string workDir, string userId)
+        private static bool IsTaskUpToDate(dynamic folder, string taskName, string exe, string args, string workDir, string userId, bool requireHighest)
         {
             try
             {
@@ -125,6 +196,20 @@ namespace WinPanel
                 if (task == null || !(bool)task.Enabled) return false;
 
                 dynamic def = task.Definition;
+                int runLevel = (int)def.Principal.RunLevel;
+                if (requireHighest && runLevel != TaskRunLevelHighest) return false;
+                if (!requireHighest && runLevel == TaskRunLevelHighest)
+                {
+                    // Preserve an already-installed elevated task unless path/args/priority changed;
+                    // a non-elevated process cannot overwrite a Highest task anyway.
+                    if ((int)def.Triggers.Count == 1 && (int)def.Actions.Count == 1)
+                    {
+                        dynamic a0 = def.Actions[1];
+                        if (string.Equals((string)(a0.Path ?? ""), exe, StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals((string)(a0.Arguments ?? ""), args, StringComparison.Ordinal))
+                            return true;
+                    }
+                }
                 if ((int)def.Triggers.Count != 1 || (int)def.Actions.Count != 1) return false;
 
                 dynamic trigger = def.Triggers[1];

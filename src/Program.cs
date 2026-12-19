@@ -13376,6 +13376,23 @@ namespace WinPanel
             // the app stays fully portable, no absolute paths are stored anywhere.
             try { Environment.CurrentDirectory = AppDomain.CurrentDomain.BaseDirectory; }
             catch (Exception ex) { AppLog.Write("CWD anchor", ex); }
+            try
+            {
+                string[] cmdArgs = Environment.GetCommandLineArgs();
+                bool installAdmin = false, installMin = false;
+                foreach (var a in cmdArgs)
+                {
+                    if (string.Equals(a, "--install-admin-autostart", StringComparison.OrdinalIgnoreCase)) installAdmin = true;
+                    else if (string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase)) installMin = true;
+                }
+                if (installAdmin)
+                {
+                    bool ok = AutoStart.ApplyScheduledTaskElevated(installMin);
+                    Environment.ExitCode = ok ? 0 : 1;
+                    return;
+                }
+            }
+            catch { }
             if (!SingleInstance.Start())
             {
                 SingleInstance.NotifyExisting();
