@@ -644,6 +644,7 @@ namespace WinPanel
             // window edges (the frame only re-raises on resize, which can happen
             // before this point).
             UpdateBorderOverlay();
+            try { if (topEdgeGrip != null && rightPanel != null) topEdgeGrip.Width = Math.Max(0, rightPanel.Left); } catch { }
 
             // The startup render runs inside the constructor; if the panel bounds
             // settle only past it (docking layout, first Show), realign the active
@@ -702,6 +703,7 @@ namespace WinPanel
                 this.Region = null;
                 lastRegionW = -1;
                 UpdateBorderOverlay();
+            try { if (topEdgeGrip != null && rightPanel != null) topEdgeGrip.Width = Math.Max(0, rightPanel.Left); } catch { }
                 return;
             }
             // Recreate the rounded region only when the size actually changed, so a
@@ -724,6 +726,7 @@ namespace WinPanel
                 if (oldRegion != null) { try { oldRegion.Dispose(); } catch { } }
             }
             UpdateBorderOverlay();
+            try { if (topEdgeGrip != null && rightPanel != null) topEdgeGrip.Width = Math.Max(0, rightPanel.Left); } catch { }
         }
 
         // Decorative skin frame: a thin colored line following the rounded window
@@ -853,6 +856,7 @@ namespace WinPanel
         // corner even over child controls (panels cover the client area, so the form
         // itself never receives the hit-test messages there).
         private readonly List<Panel> edgeGrips = new List<Panel>();
+        private Panel topEdgeGrip;
 
         private void AddEdgeGrip(int x, int y, int w, int h, Cursor cur, int hitTest, AnchorStyles anchor)
         {
@@ -889,10 +893,10 @@ namespace WinPanel
 
         private void AddEdgeGrips()
         {
-            // The top edge stops well before the min/max/close block (the right 105px
-            // plus a 5px margin): under DPI rounding an exact Width - 105 can overlap
-            // minBtn's top-left corner by 1-2px and paint a stepped notch over it.
-            AddEdgeGrip(0, 0, Math.Max(0, Width - 110), 6, Cursors.SizeNS, 12, AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right);
+            // The top edge stops at rightPanel.Left so it never overlaps winRow or minBtn.
+            int topGripW = Math.Max(0, rightPanel != null ? rightPanel.Left : Width - 140);
+            AddEdgeGrip(0, 0, topGripW, 6, Cursors.SizeNS, 12, AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right);
+            topEdgeGrip = edgeGrips[edgeGrips.Count - 1];
             AddEdgeGrip(0, 0, 6, Height, Cursors.SizeWE, 10, AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Bottom);
             AddEdgeGrip(Width - 6, 0, 6, Height, Cursors.SizeWE, 11, AnchorStyles.Right | AnchorStyles.Top | AnchorStyles.Bottom);
             AddEdgeGrip(0, Height - 6, Width, 6, Cursors.SizeNS, 15, AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right);
