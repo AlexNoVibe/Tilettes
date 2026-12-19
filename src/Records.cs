@@ -57,6 +57,12 @@ namespace WinPanel
         public int BgAlpha { get; set; }
         public int BorderWidth { get; set; }
         public int CornerRadius { get; set; }
+        public bool KeepTileBg { get; set; }
+        public string FontName { get; set; }
+        public int FontSize { get; set; }
+        public string FontStyle { get; set; }
+        public string FontAlign { get; set; }
+        public string FontColor { get; set; }
 
         public TileGroup()
         {

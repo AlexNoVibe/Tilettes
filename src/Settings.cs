@@ -128,6 +128,11 @@ namespace WinPanel
         public int FontUiSize { get; set; }
         public string FontUiColor { get; set; }
         public string FontUiName { get; set; }
+        public int FontGroupsSize { get; set; }
+        public string FontGroupsColor { get; set; }
+        public string FontGroupsName { get; set; }
+        public int FontGroupsStyle { get; set; }
+        public int FontGroupsAlign { get; set; }
 
         // Full backup every N days (0 = off); stored into autoBackup\ as a zip.
         public int BackupDays { get; set; }
@@ -238,6 +243,11 @@ namespace WinPanel
             FontUiSize = 14;
             FontUiColor = "";
             FontUiName = "Segoe UI";
+            FontGroupsSize = 10;
+            FontGroupsColor = "";
+            FontGroupsName = "Segoe UI";
+            FontGroupsStyle = 0;
+            FontGroupsAlign = 0;
 
             BackupDays = 7;
             LastBackupDate = "";
@@ -466,6 +476,12 @@ namespace WinPanel
                 val = ini.Read("FontUiColor"); if (val != null) s.FontUiColor = val;
                 val = ini.Read("FontUiName"); if (val != null && val.Length > 0) s.FontUiName = val;
                 if (int.TryParse(ini.Read("FontUiSize"), out fus)) s.FontUiSize = fus;
+                int fgs;
+                val = ini.Read("FontGroupsColor"); if (val != null) s.FontGroupsColor = val;
+                val = ini.Read("FontGroupsName"); if (val != null && val.Length > 0) s.FontGroupsName = val;
+                if (int.TryParse(ini.Read("FontGroupsSize"), out fgs)) s.FontGroupsSize = Math.Max(6, Math.Min(48, fgs));
+                if (int.TryParse(ini.Read("FontGroupsStyle"), out fgs)) s.FontGroupsStyle = Math.Max(0, Math.Min(3, fgs));
+                if (int.TryParse(ini.Read("FontGroupsAlign"), out fgs)) s.FontGroupsAlign = Math.Max(0, Math.Min(2, fgs));
 
                 int bd;
                 if (int.TryParse(ini.Read("BackupDays"), out bd)) s.BackupDays = Math.Max(0, Math.Min(365, bd));
@@ -603,6 +619,11 @@ namespace WinPanel
                     "FontUiSize=" + FontUiSize,
                     "FontUiColor=" + (FontUiColor == null ? "" : FontUiColor),
                     "FontUiName=" + (FontUiName == null ? "" : FontUiName),
+                    "FontGroupsSize=" + FontGroupsSize,
+                    "FontGroupsColor=" + (FontGroupsColor == null ? "" : FontGroupsColor),
+                    "FontGroupsName=" + (FontGroupsName == null ? "Segoe UI" : FontGroupsName),
+                    "FontGroupsStyle=" + FontGroupsStyle,
+                    "FontGroupsAlign=" + FontGroupsAlign,
                     "BackupDays=" + BackupDays,
                     "LastBackupDate=" + (LastBackupDate == null ? "" : LastBackupDate),
                     "StartMenuSyncHours=" + StartMenuSyncHours,

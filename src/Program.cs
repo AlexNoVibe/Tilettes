@@ -810,7 +810,7 @@ namespace WinPanel
                 UpdateFrameRegion();
             }
             protected override void OnPaintBackground(PaintEventArgs e) { }
-            protected override void OnPaint(PaintEventArgs e)
+        protected override void OnPaint(PaintEventArgs e)
             {
                 try
                 {
@@ -6614,14 +6614,9 @@ namespace WinPanel
                 panelMenu.MenuItems.Add(Loc.S("Group: Background & frame...", "Группа: фон и рамка..."), (s, e) =>
                 {
                     if (hitGroup == null) return;
-                    string c; int a, bw, rad;
-                    if (!GroupStyleDialog.Show(this, hitGroup, out c, out a, out bw, out rad)) return;
-                    hitGroup.BgColor = c;
-                    hitGroup.BgAlpha = a;
-                    hitGroup.BorderWidth = bw;
-                    hitGroup.CornerRadius = rad;
+                    if (!GroupStyleDialog.Show(this, hitGroup)) return;
                     records.Save(recordsPath);
-                    layoutPanel.Invalidate();
+                    layoutPanel.Invalidate(true);
                 });
                 panelMenu.MenuItems.Add("-");
                 panelMenu.MenuItems.Add(Loc.S("Settings"), (s, e) => OpenSettings());
@@ -10211,7 +10206,7 @@ namespace WinPanel
             int rows = GetRows != null ? GetRows() : 6;
             cellW = Math.Max(1, OwnerPanel.ClientSize.Width / Math.Max(1, cols));
             cellH = Math.Max(1, OwnerPanel.ClientSize.Height / Math.Max(1, rows));
-            headerH = Math.Max(24, cellH / 2);
+            headerH = Math.Max(24, Math.Max(cellH / 2, ResolveGroupFontHeight() + 6));
             var scroll = OwnerPanel.AutoScrollPosition;
             Rectangle c = LiveCells();
             int x = c.X * cellW + scroll.X;
@@ -10310,20 +10305,28 @@ namespace WinPanel
                     using (var b = new SolidBrush(Color.FromArgb(strong ? 26 : 14, MainTextColor)))
                         g.FillRectangle(b, 0, 0, part.Width, part.Height);
                 }
-                string caption = null;
-                if (Editing)
-                    caption = HasName ? Group.Name : (Revealed ? Loc.S("Name the group", "Назвать группу") : null);
+                string caption = HasName ? Group.Name : (Editing && Revealed ? Loc.S("Name the group", "Назвать группу") : null);
                 if (caption != null)
                 {
                     bool ghost = !HasName;
-                    Font drawFont = ghost ? new Font(HeaderFont, FontStyle.Italic) : HeaderFont;
+                    Font drawFont = ResolveGroupFont(ghost);
                     try
                     {
-                        using (var b = new SolidBrush(Color.FromArgb(ghost ? 110 : 150, MainTextColor)))
-                            g.DrawString(caption, drawFont, b, new Rectangle(8, 1, Math.Max(20, part.Width - 32), Math.Max(4, part.Height - 2)), Sf);
+                        Color txtCol = MainTextColor;
+                        if (!ghost && Group != null && !string.IsNullOrEmpty(Group.FontColor))
+                            txtCol = Settings.ParseColor(Group.FontColor, MainTextColor);
+                        else if (!ghost && MainForm.CurrentSettings != null && !string.IsNullOrEmpty(MainForm.CurrentSettings.FontGroupsColor))
+                            txtCol = Settings.ParseColor(MainForm.CurrentSettings.FontGroupsColor, MainTextColor);
+                        using (var sf = new StringFormat(Sf) { Alignment = ResolveGroupAlign() })
+                        using (var b = new SolidBrush(ghost ? Color.FromArgb(110, txtCol) : (Editing ? Color.FromArgb(170, txtCol) : txtCol)))
+                            g.DrawString(caption, drawFont, b, new Rectangle(8, 1, Math.Max(20, part.Width - 32), Math.Max(4, part.Height - 2)), sf);
                     }
-                    finally { if (ghost) drawFont.Dispose(); }
+                    finally { if (drawFont != null && drawFont != HeaderFont) drawFont.Dispose(); }
                 }
+                // caption handled above
+                // caption handled above
+                // caption handled above
+                // caption handled above
                 if (Revealed)
                 {
                     // The size toggle on the right of the header line...
@@ -10455,6 +10458,53 @@ namespace WinPanel
             }
         }
 
+        private int ResolveGroupFontHeight()
+        {
+            using (var f = ResolveGroupFont(false))
+                return f != null ? f.Height : 16;
+        }
+
+        private Font ResolveGroupFont(bool ghost)
+        {
+            Settings cfg = MainForm.CurrentSettings;
+            string name = Group != null && !string.IsNullOrEmpty(Group.FontName) ? Group.FontName
+                : (cfg != null && !string.IsNullOrEmpty(cfg.FontGroupsName) ? cfg.FontGroupsName : "Segoe UI");
+            int size = Group != null && Group.FontSize > 0 ? Group.FontSize
+                : (cfg != null && cfg.FontGroupsSize > 0 ? cfg.FontGroupsSize : 10);
+            System.Drawing.FontStyle fs = System.Drawing.FontStyle.Regular;
+            string gs = Group != null ? (Group.FontStyle ?? "") : "";
+            if (!string.IsNullOrEmpty(gs))
+            {
+                if (gs == "Bold") fs = System.Drawing.FontStyle.Bold;
+                else if (gs == "Italic") fs = System.Drawing.FontStyle.Italic;
+                else if (gs == "BoldItalic") fs = System.Drawing.FontStyle.Bold | System.Drawing.FontStyle.Italic;
+            }
+            else if (cfg != null)
+            {
+                if (cfg.FontGroupsStyle == 1) fs = System.Drawing.FontStyle.Bold;
+                else if (cfg.FontGroupsStyle == 2) fs = System.Drawing.FontStyle.Italic;
+                else if (cfg.FontGroupsStyle == 3) fs = System.Drawing.FontStyle.Bold | System.Drawing.FontStyle.Italic;
+            }
+            if (ghost) fs |= System.Drawing.FontStyle.Italic;
+            try { return Settings.MakeFont(name, size, fs); }
+            catch { return new Font(HeaderFont, fs); }
+        }
+
+        private StringAlignment ResolveGroupAlign()
+        {
+            string ga = Group != null ? (Group.FontAlign ?? "") : "";
+            if (ga == "Left") return StringAlignment.Near;
+            if (ga == "Center") return StringAlignment.Center;
+            if (ga == "Right") return StringAlignment.Far;
+            Settings cfg = MainForm.CurrentSettings;
+            if (cfg != null)
+            {
+                if (cfg.FontGroupsAlign == 1) return StringAlignment.Center;
+                if (cfg.FontGroupsAlign == 2) return StringAlignment.Far;
+            }
+            return StringAlignment.Near;
+        }
+
         private void ShowSizeMenu()
         {
             ShowGroupMenu(header, new Point(Math.Max(0, header.Width - 12), header.Height + 2));
@@ -10528,14 +10578,9 @@ namespace WinPanel
         private void EditGroupStyle()
         {
             if (Group == null || OwnerPanel == null) return;
-            string c;
-            int a, bw, rad;
-            if (!GroupStyleDialog.Show(OwnerPanel.FindForm(), Group, out c, out a, out bw, out rad)) return;
-            Group.BgColor = c;
-            Group.BgAlpha = a;
-            Group.BorderWidth = bw;
-            Group.CornerRadius = rad;
+            if (!GroupStyleDialog.Show(OwnerPanel.FindForm(), Group)) return;
             if (SaveAndRelayout != null) SaveAndRelayout();
+            OwnerPanel.Invalidate(true);
             InvalidateAll();
         }
 
@@ -10836,6 +10881,89 @@ namespace WinPanel
             catch { return false; }
         }
 
+        private TileGroup FindContainingGroup()
+        {
+            if (TabData == null || !TabData.IsGridLayout || Item == null) return null;
+            if (TabData.Groups == null || TabData.Groups.Count == 0) return null;
+            for (int i = TabData.Groups.Count - 1; i >= 0; i--)
+            {
+                var g = TabData.Groups[i];
+                if (Item.GridX >= g.X && Item.GridX < g.X + g.W &&
+                    Item.GridY >= g.Y && Item.GridY < g.Y + g.H)
+                    return g;
+            }
+            return null;
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            Color baseBg = this.Parent != null ? this.Parent.BackColor : this.BackColor;
+            using (var bgb = new SolidBrush(baseBg))
+                e.Graphics.FillRectangle(bgb, this.ClientRectangle);
+            try
+            {
+                var grp = FindContainingGroup();
+                var panel = this.Parent as Panel;
+                Settings cfg = MainForm.CurrentSettings;
+                if (grp == null || panel == null || cfg == null) return;
+                Color fill;
+                bool hasFill = MainForm.TryGetAura(grp.BgColor, grp.BgAlpha, out fill);
+                if (!hasFill && grp.BorderWidth <= 0) return;
+
+                int cols = Math.Max(1, cfg.GridColumns);
+                int rows = Math.Max(1, cfg.GridRows);
+                int cellW = Math.Max(1, panel.ClientSize.Width / cols);
+                int cellH = Math.Max(1, panel.ClientSize.Height / rows);
+                var scroll = panel.AutoScrollPosition;
+                var r = new Rectangle(
+                    grp.X * cellW + scroll.X - this.Left,
+                    grp.Y * cellH + scroll.Y - this.Top,
+                    Math.Max(1, grp.W) * cellW,
+                    Math.Max(1, grp.H) * cellH);
+
+                var oldSmooth = e.Graphics.SmoothingMode;
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                if (hasFill)
+                {
+                    int rad = Math.Max(0, Math.Min(grp.CornerRadius, Math.Min(r.Width, r.Height) / 2));
+                    if (rad > 0)
+                    {
+                        using (var p = AuraDialog.RoundRect(r, rad))
+                            MainForm.DrawAura(e.Graphics, p, fill);
+                    }
+                    else
+                    {
+                        using (var b = new SolidBrush(fill))
+                            e.Graphics.FillRectangle(b, r);
+                    }
+                }
+                if (grp.BorderWidth > 0)
+                {
+                    int inset = Math.Max(1, (grp.BorderWidth + 1) / 2);
+                    if (r.Width > inset * 2 && r.Height > inset * 2)
+                    {
+                        r.Inflate(-inset, -inset);
+                        int rad = Math.Max(0, Math.Min(grp.CornerRadius, Math.Min(r.Width, r.Height) / 2));
+                        Color bc = hasFill ? Color.FromArgb(Math.Min(255, fill.A + 80), fill) : Color.FromArgb(140, cfg.IsLightTheme ? Color.Black : Color.White);
+                        using (var pen = new Pen(bc, grp.BorderWidth))
+                        {
+                            if (rad > 0)
+                            {
+                                using (var p = AuraDialog.RoundRect(r, rad))
+                                    e.Graphics.DrawPath(pen, p);
+                            }
+                            else
+                            {
+                                e.Graphics.DrawRectangle(pen, r);
+                            }
+                        }
+                    }
+                }
+                e.Graphics.SmoothingMode = oldSmooth;
+            }
+            catch { }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             try
@@ -10845,23 +10973,29 @@ namespace WinPanel
                 e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
 
                 var path = RoundPath();
+                TileGroup activeGrp = FindContainingGroup();
+                Color grpBgColor;
+                bool groupCoversTile = activeGrp != null && !activeGrp.KeepTileBg && MainForm.TryGetAura(activeGrp.BgColor, activeGrp.BgAlpha, out grpBgColor);
 
                 if (Item.IsFolder)
                 {
                     try
                     {
                         Color aura;
-                        if (MainForm.TryGetAura(Item, out aura))
+                        if (!groupCoversTile && MainForm.TryGetAura(Item, out aura))
                         {
                             // The folder's own aura replaces the neutral gray fill.
                             MainForm.DrawAura(e.Graphics, path, aura);
                         }
                         else
                         {
+                        if (!groupCoversTile)
+                        {
                             using (var brush = new SolidBrush(Color.FromArgb(50, 128, 128, 128)))
                             {
                                 e.Graphics.FillPath(brush, path);
                             }
+                        }
                         }
                     }
                     catch { }
@@ -10914,7 +11048,7 @@ namespace WinPanel
                     try
                     {
                         Color aura;
-                        if (MainForm.TryGetAura(Item, out aura))
+                        if (!groupCoversTile && MainForm.TryGetAura(Item, out aura))
                         {
                             MainForm.DrawAura(e.Graphics, path, aura);
                         }
@@ -12126,10 +12260,23 @@ namespace WinPanel
         private int resultAlpha;
         private int resultBorderWidth;
         private int resultCornerRadius;
+        private bool resultKeepTileBg;
+        private string resultFontName;
+        private int resultFontSize;
+        private string resultFontStyle;
+        private string resultFontAlign;
+        private string resultFontColor;
         private TrackBar transparency;
         private Label valueLabel;
         private NumericUpDown numBorder;
         private NumericUpDown numRadius;
+        private CheckBox chkCoverTiles;
+        private ComboBox cmbFontName;
+        private NumericUpDown numFontSize;
+        private ComboBox cmbFontStyle;
+        private ComboBox cmbFontAlign;
+        private Button btnFontColor;
+        private string pickedFontColor = "";
         private Panel preview;
         private Button selectedSwatch;
 
@@ -12301,6 +12448,133 @@ namespace WinPanel
             this.Controls.Add(lblRadius);
             this.Controls.Add(numRadius);
 
+            chkCoverTiles = new CheckBox
+            {
+                Text = Loc.S("Group background covers tile background", "Фон группы перекрывает фон плиток"),
+                Left = 20,
+                Top = numBorder.Bottom + 10,
+                Width = 430,
+                Checked = grp == null || !grp.KeepTileBg,
+                ForeColor = txt
+            };
+            this.Controls.Add(chkCoverTiles);
+
+            int fRow1 = chkCoverTiles.Bottom + 8;
+            var lblFont = new Label { Text = Loc.S("Title font:", "Шрифт:"), Left = 20, Top = fRow1 + 3, Width = 70, Height = fh + 2, ForeColor = txt };
+            cmbFontName = new ComboBox
+            {
+                Left = 92,
+                Top = fRow1,
+                Width = 190,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = panel,
+                ForeColor = txt,
+                FlatStyle = FlatStyle.Flat
+            };
+            cmbFontName.Items.Add(Loc.S("<Default>", "<По умолчанию>"));
+            foreach (var ff in FontFamily.Families) cmbFontName.Items.Add(ff.Name);
+            string curFn = grp != null ? (grp.FontName ?? "") : "";
+            int fnIdx = string.IsNullOrEmpty(curFn) ? 0 : cmbFontName.Items.IndexOf(curFn);
+            cmbFontName.SelectedIndex = fnIdx >= 0 ? fnIdx : 0;
+
+            numFontSize = new NumericUpDown
+            {
+                Left = 290,
+                Top = fRow1,
+                Width = 65,
+                Minimum = 0,
+                Maximum = 48,
+                Value = grp != null ? Math.Max(0, Math.Min(48, grp.FontSize)) : 0,
+                BackColor = panel,
+                ForeColor = txt,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+
+            pickedFontColor = grp != null ? (grp.FontColor ?? "") : "";
+            btnFontColor = new Button
+            {
+                Text = Loc.S("Color", "Цвет"),
+                Left = 363,
+                Top = fRow1 - 1,
+                Width = 87,
+                Height = numFontSize.Height + 2,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = string.IsNullOrEmpty(pickedFontColor) ? panel : Settings.ParseColor(pickedFontColor, panel),
+                ForeColor = txt,
+                Cursor = Cursors.Hand
+            };
+            btnFontColor.FlatAppearance.BorderSize = 0;
+            btnFontColor.Click += (s, e) =>
+            {
+                using (var cd = new ColorDialog { FullOpen = true, Color = Settings.ParseColor(pickedFontColor, txt) })
+                {
+                    if (cd.ShowDialog(this) == DialogResult.OK)
+                    {
+                        pickedFontColor = MainForm.AuraToRgbString(cd.Color);
+                        btnFontColor.BackColor = cd.Color;
+                        btnFontColor.ForeColor = MainForm.IsLightColor(cd.Color) ? Color.FromArgb(24, 24, 24) : Color.White;
+                    }
+                }
+            };
+            btnFontColor.MouseUp += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Right)
+                {
+                    pickedFontColor = "";
+                    btnFontColor.BackColor = panel;
+                    btnFontColor.ForeColor = txt;
+                }
+            };
+            this.Controls.Add(lblFont);
+            this.Controls.Add(cmbFontName);
+            this.Controls.Add(numFontSize);
+            this.Controls.Add(btnFontColor);
+
+            int fRow2 = fRow1 + 30;
+            var lblStyleAlign = new Label { Text = Loc.S("Style / Pos:", "Стиль / Поз.:"), Left = 20, Top = fRow2 + 3, Width = 95, Height = fh + 2, ForeColor = txt };
+            cmbFontStyle = new ComboBox
+            {
+                Left = 120,
+                Top = fRow2,
+                Width = 160,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = panel,
+                ForeColor = txt,
+                FlatStyle = FlatStyle.Flat
+            };
+            cmbFontStyle.Items.AddRange(new object[] {
+                Loc.S("<Default>", "<По умолчанию>"),
+                Loc.S("Regular", "Обычный"),
+                Loc.S("Bold", "Жирный"),
+                Loc.S("Italic", "Курсив"),
+                Loc.S("Bold Italic", "Жирный курсив")
+            });
+            string curFs = grp != null ? (grp.FontStyle ?? "") : "";
+            cmbFontStyle.SelectedIndex = curFs == "Regular" ? 1 : curFs == "Bold" ? 2 : curFs == "Italic" ? 3 : curFs == "BoldItalic" ? 4 : 0;
+
+            cmbFontAlign = new ComboBox
+            {
+                Left = 290,
+                Top = fRow2,
+                Width = 160,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = panel,
+                ForeColor = txt,
+                FlatStyle = FlatStyle.Flat
+            };
+            cmbFontAlign.Items.AddRange(new object[] {
+                Loc.S("<Default>", "<По умолчанию>"),
+                Loc.S("Left", "Слева"),
+                Loc.S("Center", "По центру"),
+                Loc.S("Right", "Справа")
+            });
+            string curFa = grp != null ? (grp.FontAlign ?? "") : "";
+            cmbFontAlign.SelectedIndex = curFa == "Left" ? 1 : curFa == "Center" ? 2 : curFa == "Right" ? 3 : 0;
+
+            this.Controls.Add(lblStyleAlign);
+            this.Controls.Add(cmbFontStyle);
+            this.Controls.Add(cmbFontAlign);
+
             Color existing;
             if (grp != null && MainForm.TryGetAura(grp.BgColor, out existing))
             {
@@ -12320,7 +12594,7 @@ namespace WinPanel
             UpdateTransparencyLabel();
 
             int btnH = fh + 12;
-            int btnTop = numBorder.Bottom + 16;
+            int btnTop = cmbFontStyle.Bottom + 16;
             this.ClientSize = new Size(470, btnTop + btnH + 16);
             this.Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
 
@@ -12341,6 +12615,14 @@ namespace WinPanel
                 resultAlpha = !hasColor || transparency.Value == 0 ? 0 : MainForm.AuraAlphaOf(transparency.Value);
                 resultBorderWidth = (int)numBorder.Value;
                 resultCornerRadius = (int)numRadius.Value;
+                resultKeepTileBg = !chkCoverTiles.Checked;
+                resultFontName = cmbFontName.SelectedIndex > 0 ? cmbFontName.SelectedItem.ToString() : "";
+                resultFontSize = (int)numFontSize.Value;
+                string[] styleKeys = { "", "Regular", "Bold", "Italic", "BoldItalic" };
+                resultFontStyle = styleKeys[Math.Max(0, Math.Min(4, cmbFontStyle.SelectedIndex))];
+                string[] alignKeys = { "", "Left", "Center", "Right" };
+                resultFontAlign = alignKeys[Math.Max(0, Math.Min(3, cmbFontAlign.SelectedIndex))];
+                resultFontColor = pickedFontColor ?? "";
             };
             this.Controls.Add(reset);
             this.Controls.Add(cancel);
@@ -12406,21 +12688,37 @@ namespace WinPanel
             return p;
         }
 
-        public static bool Show(IWin32Window owner, TileGroup grp, out string bgColor, out int bgAlpha, out int borderWidth, out int cornerRadius)
+        public static bool Show(IWin32Window owner, TileGroup grp)
         {
-            bgColor = "";
-            bgAlpha = 0;
-            borderWidth = 0;
-            cornerRadius = 0;
+            if (grp == null) return false;
             using (var dlg = new GroupStyleDialog(grp))
             {
                 dlg.ShowDialog(owner);
-                if (dlg.resetRequested) return true;
+                if (dlg.resetRequested)
+                {
+                    grp.BgColor = "";
+                    grp.BgAlpha = 0;
+                    grp.BorderWidth = 0;
+                    grp.CornerRadius = 0;
+                    grp.KeepTileBg = false;
+                    grp.FontName = "";
+                    grp.FontSize = 0;
+                    grp.FontStyle = "";
+                    grp.FontAlign = "";
+                    grp.FontColor = "";
+                    return true;
+                }
                 if (!dlg.accepted) return false;
-                bgColor = dlg.resultColor;
-                bgAlpha = dlg.resultAlpha;
-                borderWidth = dlg.resultBorderWidth;
-                cornerRadius = dlg.resultCornerRadius;
+                grp.BgColor = dlg.resultColor;
+                grp.BgAlpha = dlg.resultAlpha;
+                grp.BorderWidth = dlg.resultBorderWidth;
+                grp.CornerRadius = dlg.resultCornerRadius;
+                grp.KeepTileBg = dlg.resultKeepTileBg;
+                grp.FontName = dlg.resultFontName;
+                grp.FontSize = dlg.resultFontSize;
+                grp.FontStyle = dlg.resultFontStyle;
+                grp.FontAlign = dlg.resultFontAlign;
+                grp.FontColor = dlg.resultFontColor;
                 return true;
             }
         }

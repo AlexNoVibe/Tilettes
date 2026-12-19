@@ -78,6 +78,12 @@ namespace WinPanel
         private Button btnFontUiColor;
         private ComboBox cmbFontUi;
 
+        private NumericUpDown numFontGroupsSize;
+        private Button btnFontGroupsColor;
+        private ComboBox cmbFontGroups;
+        private ComboBox cmbFontGroupsStyle;
+        private ComboBox cmbFontGroupsAlign;
+
         private Button btnSave;
         private Button btnCancel;
         private Button btnBackup;
@@ -316,8 +322,8 @@ namespace WinPanel
                 "Прозрачность ауры всех плиток (0 = сплошной цвет, 100 = почти невидима). Свою прозрачность для одной плитки можно задать в диалоге цвета ауры.");
             y += 30;
 
-            var lblTabHi = new Label { Text = Loc.S("Active tab highlight (%):", "Выделение вкладки (%):"), Left = 20, Top = y, Width = 130 };
-            numActiveTabHighlight = new NumericUpDown { Left = 155, Top = y - 2, Width = 120, Maximum = 100, Minimum = 0, Value = Math.Max(0, Math.Min(100, settings.ActiveTabHighlight)), BackColor = panelColor, ForeColor = textColor, BorderStyle = BorderStyle.FixedSingle };
+            var lblTabHi = new Label { Text = Loc.S("Active tab highlight (%):", "Выделение активной вкладки (%):"), Left = 20, Top = y, Width = 190 };
+            numActiveTabHighlight = new NumericUpDown { Left = 215, Top = y - 2, Width = 100, Maximum = 100, Minimum = 0, Value = Math.Max(0, Math.Min(100, settings.ActiveTabHighlight)), BackColor = panelColor, ForeColor = textColor, BorderStyle = BorderStyle.FixedSingle };
             Tip(numActiveTabHighlight,
                 "Extra highlight intensity for the active tab (0 = default, 100 = vivid accent)",
                 "Насыщенность выделения активной вкладки (0 = по умолчанию, 100 = яркий акцент)");
@@ -553,6 +559,29 @@ namespace WinPanel
             y += 30;
             AddFontRow("UI Font:", y, settings.FontUiSize, settings.FontUiColor, settings.FontUiName,
                 out numFontUiSize, out btnFontUiColor, out cmbFontUi);
+            y += 30;
+            AddFontRow(Loc.S("Groups Font:", "Шрифт групп:"), y, settings.FontGroupsSize, settings.FontGroupsColor, settings.FontGroupsName,
+                out numFontGroupsSize, out btnFontGroupsColor, out cmbFontGroups);
+            y += 30;
+            var lblGrpStyle = new Label { Text = Loc.S("Group style & align:", "Стиль и выравн. групп:"), Left = 20, Top = y, Width = 130 };
+            cmbFontGroupsStyle = new ComboBox { Left = 155, Top = y - 3, Width = 130, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = panelColor, ForeColor = textColor, FlatStyle = FlatStyle.Flat };
+            cmbFontGroupsStyle.Items.AddRange(new object[] {
+                Loc.S("Regular", "Обычный"),
+                Loc.S("Bold", "Жирный"),
+                Loc.S("Italic", "Курсив"),
+                Loc.S("Bold Italic", "Жирный курсив")
+            });
+            cmbFontGroupsStyle.SelectedIndex = Math.Max(0, Math.Min(3, settings.FontGroupsStyle));
+            cmbFontGroupsAlign = new ComboBox { Left = 295, Top = y - 3, Width = 130, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = panelColor, ForeColor = textColor, FlatStyle = FlatStyle.Flat };
+            cmbFontGroupsAlign.Items.AddRange(new object[] {
+                Loc.S("Left", "Слева"),
+                Loc.S("Center", "По центру"),
+                Loc.S("Right", "Справа")
+            });
+            cmbFontGroupsAlign.SelectedIndex = Math.Max(0, Math.Min(2, settings.FontGroupsAlign));
+            scrollPanel.Controls.Add(lblGrpStyle);
+            scrollPanel.Controls.Add(cmbFontGroupsStyle);
+            scrollPanel.Controls.Add(cmbFontGroupsAlign);
             y += 34;
             // ---- Search section ----
             y = AddSection("Search", "Поиск", y);
@@ -1208,6 +1237,12 @@ namespace WinPanel
             settings.FontUiSize = (int)numFontUiSize.Value;
             settings.FontUiColor = ColorValue(btnFontUiColor, settings.FontUiColor);
             settings.FontUiName = FamilyValue(cmbFontUi, settings.FontUiName);
+
+            settings.FontGroupsSize = (int)numFontGroupsSize.Value;
+            settings.FontGroupsColor = ColorValue(btnFontGroupsColor, settings.FontGroupsColor);
+            settings.FontGroupsName = FamilyValue(cmbFontGroups, settings.FontGroupsName);
+            settings.FontGroupsStyle = Math.Max(0, Math.Min(3, cmbFontGroupsStyle.SelectedIndex));
+            settings.FontGroupsAlign = Math.Max(0, Math.Min(2, cmbFontGroupsAlign.SelectedIndex));
 
             settings.HotkeyWin = chkWinKey.Checked;
             settings.HotkeyStartClick = chkWinClick.Checked;
