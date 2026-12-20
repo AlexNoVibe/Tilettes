@@ -13387,6 +13387,15 @@ namespace WinPanel
             try
             {
                 string[] cmdArgs = Environment.GetCommandLineArgs();
+                for (int i = 1; i < cmdArgs.Length; i++)
+                {
+                    if (string.Equals(cmdArgs[i], "--shell-exec", StringComparison.OrdinalIgnoreCase) && i + 1 < cmdArgs.Length)
+                    {
+                        bool ok = ShellLauncher.ExecutePayload(cmdArgs[i + 1]);
+                        Environment.ExitCode = ok ? 0 : 1;
+                        return;
+                    }
+                }
                 bool installAdmin = false, installMin = false;
                 foreach (var a in cmdArgs)
                 {

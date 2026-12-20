@@ -392,16 +392,86 @@ namespace WinPanel
     // Launches external apps, folders, documents, and URLs.
     // When Tilettes runs as a regular user, delegates directly to Process.Start
     // with zero behavioral change.
-    // When Tilettes runs elevated (e.g. via the admin autostart task), routes
-    // launches through the desktop explorer.exe shell (IShellDispatch2.ShellExecute)
-    // so child processes inherit the non-elevated user token, and an explicit
-    // "runas" verb still triggers a normal UAC prompt.
+    // When Tilettes runs elevated (e.g. via the admin autostart task), duplicates
+    // the desktop explorer.exe non-elevated primary token via CreateProcessWithTokenW
+    // and spawns a short-lived `--shell-exec` helper of Tilettes itself so child
+    // processes inherit the standard user token, and an explicit "runas" verb
+    // triggers a real UAC prompt.
     public static class ShellLauncher
     {
-        private static readonly Guid ClsidShellWindows = new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39");
-        private const int SwcDesktop = 8;
-        private const int SwfoNeedDispatch = 1;
-        private const int SwShowNormal = 1;
+        private const uint ProcessQueryLimitedInformation = 0x1000;
+        private const uint TokenDuplicate = 0x0002;
+        private const uint MaximumAllowed = 0x02000000;
+        private const int SecurityImpersonation = 2;
+        private const int TokenPrimary = 1;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetShellWindow();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool DuplicateTokenEx(
+            IntPtr hExistingToken,
+            uint dwDesiredAccess,
+            IntPtr lpTokenAttributes,
+            int ImpersonationLevel,
+            int TokenType,
+            out IntPtr phNewToken);
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CreateProcessWithTokenW(
+            IntPtr hToken,
+            uint dwLogonFlags,
+            string lpApplicationName,
+            string lpCommandLine,
+            uint dwCreationFlags,
+            IntPtr lpEnvironment,
+            string lpCurrentDirectory,
+            ref STARTUPINFO lpStartupInfo,
+            out PROCESS_INFORMATION lpProcessInformation);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct STARTUPINFO
+        {
+            public int cb;
+            public string lpReserved;
+            public string lpDesktop;
+            public string lpTitle;
+            public int dwX;
+            public int dwY;
+            public int dwXSize;
+            public int dwYSize;
+            public int dwXCountChars;
+            public int dwYCountChars;
+            public int dwFillAttribute;
+            public int dwFlags;
+            public short wShowWindow;
+            public short cbReserved2;
+            public IntPtr lpReserved2;
+            public IntPtr hStdInput;
+            public IntPtr hStdOutput;
+            public IntPtr hStdError;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROCESS_INFORMATION
+        {
+            public IntPtr hProcess;
+            public IntPtr hThread;
+            public uint dwProcessId;
+            public uint dwThreadId;
+        }
 
         public static void Start(string fileName)
         {
@@ -428,81 +498,107 @@ namespace WinPanel
                 return;
             }
 
-            if (TryShellExecuteViaDesktop(psi))
+            if (TryLaunchNonElevatedHelper(psi))
                 return;
 
-            AppLog.Write("ShellLauncher: desktop shell unavailable, falling back to Process.Start for " + (psi.FileName ?? ""));
+            AppLog.Write("ShellLauncher: non-elevated helper unavailable, falling back to Process.Start for " + (psi.FileName ?? ""));
             using (System.Diagnostics.Process.Start(psi)) { }
         }
 
-        private static bool TryShellExecuteViaDesktop(System.Diagnostics.ProcessStartInfo psi)
+        public static bool ExecutePayload(string base64)
         {
-            if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
-                return TryShellExecuteViaDesktopCore(psi);
-
-            bool ok = false;
-            var t = new Thread(delegate() { ok = TryShellExecuteViaDesktopCore(psi); });
-            t.IsBackground = true;
-            t.SetApartmentState(ApartmentState.STA);
-            t.Start();
-            t.Join(5000);
-            return ok;
-        }
-
-        private static bool TryShellExecuteViaDesktopCore(System.Diagnostics.ProcessStartInfo psi)
-        {
-            object swObj = null, desktopObj = null, docObj = null, shellObj = null;
             try
             {
-                Type swType = Type.GetTypeFromCLSID(ClsidShellWindows);
-                if (swType == null) return false;
-                swObj = Activator.CreateInstance(swType);
-                dynamic sw = swObj;
-                int hwnd = 0;
-                desktopObj = sw.FindWindowSW(null, null, SwcDesktop, out hwnd, SwfoNeedDispatch);
-                if (desktopObj == null) return false;
-                dynamic desktop = desktopObj;
-                docObj = desktop.Document;
-                if (docObj == null) return false;
-                dynamic doc = docObj;
-                shellObj = doc.Application;
-                if (shellObj == null) return false;
-                dynamic shell = shellObj;
-                shell.ShellExecute(
-                    psi.FileName ?? "",
-                    psi.Arguments ?? "",
-                    psi.WorkingDirectory ?? "",
-                    psi.Verb ?? "",
-                    SwShowNormal);
+                if (string.IsNullOrEmpty(base64)) return false;
+                string raw = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(base64));
+                string[] parts = raw.Split('\n');
+                if (parts.Length < 4 || string.IsNullOrEmpty(parts[0])) return false;
+
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = parts[0],
+                    UseShellExecute = true
+                };
+                if (!string.IsNullOrEmpty(parts[1])) psi.Arguments = parts[1];
+                if (!string.IsNullOrEmpty(parts[2])) psi.WorkingDirectory = parts[2];
+                if (!string.IsNullOrEmpty(parts[3])) psi.Verb = parts[3];
+
+                using (System.Diagnostics.Process.Start(psi)) { }
                 return true;
             }
-            catch (COMException cex)
+            catch (System.ComponentModel.Win32Exception wex)
             {
-                // 0x800704C7 = ERROR_CANCELLED ("No" in UAC prompt): treat as handled so we
-                // never fall back to an elevated Process.Start when the user declined UAC.
-                if (cex.ErrorCode == unchecked((int)0x800704C7)) return true;
-                AppLog.Write("ShellLauncher.TryShellExecuteViaDesktop", cex);
+                if (wex.NativeErrorCode == 1223) return true; // UAC cancelled
+                AppLog.Write("ShellLauncher.ExecutePayload Win32Exception", wex);
                 return false;
             }
             catch (Exception ex)
             {
-                AppLog.Write("ShellLauncher.TryShellExecuteViaDesktop", ex);
+                AppLog.Write("ShellLauncher.ExecutePayload", ex);
+                return false;
+            }
+        }
+
+        private static string EncodePayload(System.Diagnostics.ProcessStartInfo psi)
+        {
+            string f = (psi.FileName ?? "").Replace("\n", " ");
+            string a = (psi.Arguments ?? "").Replace("\n", " ");
+            string w = (psi.WorkingDirectory ?? "").Replace("\n", " ");
+            string v = (psi.Verb ?? "").Replace("\n", " ");
+            string raw = f + "\n" + a + "\n" + w + "\n" + v;
+            return Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(raw));
+        }
+
+        private static bool TryLaunchNonElevatedHelper(System.Diagnostics.ProcessStartInfo psi)
+        {
+            IntPtr hShellProc = IntPtr.Zero;
+            IntPtr hShellToken = IntPtr.Zero;
+            IntPtr hPrimaryToken = IntPtr.Zero;
+            var pi = new PROCESS_INFORMATION();
+            try
+            {
+                IntPtr shellWnd = GetShellWindow();
+                if (shellWnd == IntPtr.Zero) return false;
+
+                uint shellPid = 0;
+                GetWindowThreadProcessId(shellWnd, out shellPid);
+                if (shellPid == 0) return false;
+
+                hShellProc = OpenProcess(ProcessQueryLimitedInformation, false, shellPid);
+                if (hShellProc == IntPtr.Zero) return false;
+
+                if (!OpenProcessToken(hShellProc, TokenDuplicate, out hShellToken))
+                    return false;
+
+                if (!DuplicateTokenEx(hShellToken, MaximumAllowed, IntPtr.Zero, SecurityImpersonation, TokenPrimary, out hPrimaryToken))
+                    return false;
+
+                string exe = System.Windows.Forms.Application.ExecutablePath;
+                string cmdLine = "\"" + exe + "\" --shell-exec " + EncodePayload(psi);
+                string workDir = System.IO.Path.GetDirectoryName(exe) ?? "";
+
+                var si = new STARTUPINFO();
+                si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+
+                if (!CreateProcessWithTokenW(hPrimaryToken, 0, null, cmdLine, 0, IntPtr.Zero, workDir, ref si, out pi))
+                {
+                    AppLog.Write("ShellLauncher: CreateProcessWithTokenW failed, err=" + Marshal.GetLastWin32Error());
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("ShellLauncher.TryLaunchNonElevatedHelper", ex);
                 return false;
             }
             finally
             {
-                ReleaseCom(shellObj);
-                ReleaseCom(docObj);
-                ReleaseCom(desktopObj);
-                ReleaseCom(swObj);
-            }
-        }
-
-        private static void ReleaseCom(object obj)
-        {
-            if (obj != null && Marshal.IsComObject(obj))
-            {
-                try { Marshal.ReleaseComObject(obj); } catch { }
+                if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+                if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+                if (hPrimaryToken != IntPtr.Zero) CloseHandle(hPrimaryToken);
+                if (hShellToken != IntPtr.Zero) CloseHandle(hShellToken);
+                if (hShellProc != IntPtr.Zero) CloseHandle(hShellProc);
             }
         }
     }
