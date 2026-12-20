@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.4.1 - 2026-12-20
+
+- **Non-elevated app launching when Tilettes runs as Administrator**: added `ShellLauncher` (`CreateProcessWithTokenW` using `explorer.exe`'s desktop token + `--shell-exec` helper) so all normal launches (tiles, folders, MiniExplorer, UWP fallbacks, URLs, and native context menu `open`) run with standard user privileges, while explicit **Run as administrator** (`runas`) triggers a real UAC prompt. Non-elevated Tilettes keeps its direct `Process.Start` path unchanged.
+- **Bilingual keyboard-layout search**: added Russian/other layout ↔ English keyboard-layout search pairs in panel search.
+- **Window edge grip fix**: stopped the top edge grip at `rightPanel.Left` so it never overlaps the minimize/close window buttons.
+
+**Full Changelog**: https://github.com/AlexNoVibe/Tilettes/compare/v1.4.0...v1.4.1
+
 ## v1.4.0 - 2026-12-19
 
 - **Per-tab colors & backgrounds**: right-click any top tab to set its button color (`Tab color...`) and per-tab panel background color with transparency (`Background color...`).
