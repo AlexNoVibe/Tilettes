@@ -30,7 +30,7 @@ namespace WinPanel
         {
             [PreserveSig] int QueryContextMenu(IntPtr hmenu, uint indexMenu, uint idCmdFirst, uint idCmdLast, uint uFlags);
             [PreserveSig] int InvokeCommand(ref CMINVOKECOMMANDINFO pici);
-            [PreserveSig] int GetCommandString(UIntPtr idCmd, uint uType, IntPtr pReserved, StringBuilder pszName, uint cchMax);
+            [PreserveSig] int GetCommandString(UIntPtr idCmd, uint uType, IntPtr pReserved, [MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszName, uint cchMax);
         }
 
         [ComImport, Guid("000214F4-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -38,7 +38,7 @@ namespace WinPanel
         {
             [PreserveSig] new int QueryContextMenu(IntPtr hmenu, uint indexMenu, uint idCmdFirst, uint idCmdLast, uint uFlags);
             [PreserveSig] new int InvokeCommand(ref CMINVOKECOMMANDINFO pici);
-            [PreserveSig] new int GetCommandString(UIntPtr idCmd, uint uType, IntPtr pReserved, StringBuilder pszName, uint cchMax);
+            [PreserveSig] new int GetCommandString(UIntPtr idCmd, uint uType, IntPtr pReserved, [MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszName, uint cchMax);
             [PreserveSig] int HandleMenuMsg(uint uMsg, IntPtr wParam, IntPtr lParam);
         }
 
@@ -47,7 +47,7 @@ namespace WinPanel
         {
             [PreserveSig] new int QueryContextMenu(IntPtr hmenu, uint indexMenu, uint idCmdFirst, uint idCmdLast, uint uFlags);
             [PreserveSig] new int InvokeCommand(ref CMINVOKECOMMANDINFO pici);
-            [PreserveSig] new int GetCommandString(UIntPtr idCmd, uint uType, IntPtr pReserved, StringBuilder pszName, uint cchMax);
+            [PreserveSig] new int GetCommandString(UIntPtr idCmd, uint uType, IntPtr pReserved, [MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszName, uint cchMax);
             [PreserveSig] new int HandleMenuMsg(uint uMsg, IntPtr wParam, IntPtr lParam);
             [PreserveSig] int HandleMenuMsg2(uint uMsg, IntPtr wParam, IntPtr lParam, ref IntPtr plResult);
         }
@@ -293,35 +293,47 @@ namespace WinPanel
 
                     if (cmd >= 1 && cmd < customIdStart)
                     {
-                        CMINVOKECOMMANDINFO ici = new CMINVOKECOMMANDINFO();
-                        ici.cbSize = Marshal.SizeOf(ici);
-                        ici.hwnd = handle;
-                        ici.lpVerb = (IntPtr)(cmd - 1);
-                        ici.nShow = 1; // SW_SHOWNORMAL
-                        // Explorer's "Open" and friends launch with the item's
-                        // folder as the working directory; pass it explicitly,
-                        // otherwise the child inherits Tilettes' own and a .bat
-                        // loses the files next to it. ANSI-only: the invoke
-                        // info carries no wide directory, so a folder whose
-                        // name does not survive the system ANSI codepage keeps
-                        // the previous behavior (the field stays null).
-                        IntPtr dirPtr = IntPtr.Zero;
-                        try
+                        string verb = AutoStart.IsElevated() ? GetCommandVerb(contextMenu, cmd - 1) : null;
+                        if (string.Equals(verb, "runas", StringComparison.OrdinalIgnoreCase))
                         {
-                            string dir = System.IO.Path.GetDirectoryName(path);
-                            if (!string.IsNullOrEmpty(dir) && System.IO.Directory.Exists(dir))
+                            MainForm.LaunchAsAdmin(path);
+                        }
+                        else if (string.Equals(verb, "open", StringComparison.OrdinalIgnoreCase))
+                        {
+                            MainForm.LaunchItem(path);
+                        }
+                        else
+                        {
+                            CMINVOKECOMMANDINFO ici = new CMINVOKECOMMANDINFO();
+                            ici.cbSize = Marshal.SizeOf(ici);
+                            ici.hwnd = handle;
+                            ici.lpVerb = (IntPtr)(cmd - 1);
+                            ici.nShow = 1; // SW_SHOWNORMAL
+                            // Explorer's "Open" and friends launch with the item's
+                            // folder as the working directory; pass it explicitly,
+                            // otherwise the child inherits Tilettes' own and a .bat
+                            // loses the files next to it. ANSI-only: the invoke
+                            // info carries no wide directory, so a folder whose
+                            // name does not survive the system ANSI codepage keeps
+                            // the previous behavior (the field stays null).
+                            IntPtr dirPtr = IntPtr.Zero;
+                            try
                             {
-                                byte[] ansi = Encoding.Default.GetBytes(dir);
-                                if (Encoding.Default.GetString(ansi) == dir)
+                                string dir = System.IO.Path.GetDirectoryName(path);
+                                if (!string.IsNullOrEmpty(dir) && System.IO.Directory.Exists(dir))
                                 {
-                                    dirPtr = Marshal.StringToHGlobalAnsi(dir);
-                                    ici.lpDirectory = dirPtr;
+                                    byte[] ansi = Encoding.Default.GetBytes(dir);
+                                    if (Encoding.Default.GetString(ansi) == dir)
+                                    {
+                                        dirPtr = Marshal.StringToHGlobalAnsi(dir);
+                                        ici.lpDirectory = dirPtr;
+                                    }
                                 }
                             }
+                            catch { }
+                            try { contextMenu.InvokeCommand(ref ici); }
+                            finally { if (dirPtr != IntPtr.Zero) Marshal.FreeHGlobal(dirPtr); }
                         }
-                        catch { }
-                        try { contextMenu.InvokeCommand(ref ici); }
-                        finally { if (dirPtr != IntPtr.Zero) Marshal.FreeHGlobal(dirPtr); }
                     }
                     else if (cmd == customIdStart + 7) { if (onOpenContainingFolder != null) onOpenContainingFolder(); }
                     else if (cmd == customIdStart + 16) { if (onOpenShortcutLocation != null) onOpenShortcutLocation(); }
@@ -349,6 +361,18 @@ namespace WinPanel
                 Marshal.ReleaseComObject(parentFolder);
             }
             CoTaskMemFree(pidl);
+        }
+
+        private static string GetCommandVerb(IContextMenu contextMenu, uint offset)
+        {
+            try
+            {
+                var sb = new StringBuilder(64);
+                int hr = contextMenu.GetCommandString((UIntPtr)offset, 4 /* GCS_VERBW */, IntPtr.Zero, sb, (uint)sb.Capacity);
+                if (hr == 0) return sb.ToString();
+            }
+            catch { }
+            return null;
         }
 
         // Our own menu for a dead path (no Explorer items): everything the user
