@@ -1005,7 +1005,7 @@ namespace WinPanel
             var btnDonate = new Button { Text = Loc.S("♥ Donate", "♥ Донат"), Left = 20, Top = y - 3, Width = 130, FlatStyle = FlatStyle.Flat, BackColor = panelColor, ForeColor = textColor, Cursor = Cursors.Hand, TextAlign = ContentAlignment.MiddleCenter };
             btnDonate.FlatAppearance.BorderSize = 0;
             btnDonate.FlatAppearance.MouseOverBackColor = hoverColor;
-            btnDonate.Click += (s2, e2) => { try { Process.Start(AppInfo.DonateUrl); } catch { } };
+            btnDonate.Click += (s2, e2) => { try { ShellLauncher.Start(AppInfo.DonateUrl); } catch { } };
             Tip(btnDonate, "Opens the donate section on GitHub", "Открывает раздел доната на GitHub");
             var lblDonateHint = new Label { Text = "github.com/AlexNoVibe/Tilettes#donate", Left = 160, Top = y + 3, Width = 300, ForeColor = settings.IsLightTheme ? Color.FromArgb(120, 120, 120) : Color.FromArgb(150, 150, 155) };
             scrollPanel.Controls.Add(btnDonate);

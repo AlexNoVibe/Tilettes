@@ -388,4 +388,122 @@ namespace WinPanel
         public const string ReleasesApiUrl = "https://api.github.com/repos/AlexNoVibe/Tilettes/releases/latest";
         public const string DonateUrl = RepoUrl + "#donate";
     }
+
+    // Launches external apps, folders, documents, and URLs.
+    // When Tilettes runs as a regular user, delegates directly to Process.Start
+    // with zero behavioral change.
+    // When Tilettes runs elevated (e.g. via the admin autostart task), routes
+    // launches through the desktop explorer.exe shell (IShellDispatch2.ShellExecute)
+    // so child processes inherit the non-elevated user token, and an explicit
+    // "runas" verb still triggers a normal UAC prompt.
+    public static class ShellLauncher
+    {
+        private static readonly Guid ClsidShellWindows = new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39");
+        private const int SwcDesktop = 8;
+        private const int SwfoNeedDispatch = 1;
+        private const int SwShowNormal = 1;
+
+        public static void Start(string fileName)
+        {
+            Start(fileName, null);
+        }
+
+        public static void Start(string fileName, string arguments)
+        {
+            if (string.IsNullOrEmpty(fileName)) return;
+            Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = fileName,
+                Arguments = arguments ?? "",
+                UseShellExecute = true
+            });
+        }
+
+        public static void Start(System.Diagnostics.ProcessStartInfo psi)
+        {
+            if (psi == null) return;
+            if (!AutoStart.IsElevated())
+            {
+                using (System.Diagnostics.Process.Start(psi)) { }
+                return;
+            }
+
+            if (TryShellExecuteViaDesktop(psi))
+                return;
+
+            AppLog.Write("ShellLauncher: desktop shell unavailable, falling back to Process.Start for " + (psi.FileName ?? ""));
+            using (System.Diagnostics.Process.Start(psi)) { }
+        }
+
+        private static bool TryShellExecuteViaDesktop(System.Diagnostics.ProcessStartInfo psi)
+        {
+            if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
+                return TryShellExecuteViaDesktopCore(psi);
+
+            bool ok = false;
+            var t = new Thread(delegate() { ok = TryShellExecuteViaDesktopCore(psi); });
+            t.IsBackground = true;
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+            t.Join(5000);
+            return ok;
+        }
+
+        private static bool TryShellExecuteViaDesktopCore(System.Diagnostics.ProcessStartInfo psi)
+        {
+            object swObj = null, desktopObj = null, docObj = null, shellObj = null;
+            try
+            {
+                Type swType = Type.GetTypeFromCLSID(ClsidShellWindows);
+                if (swType == null) return false;
+                swObj = Activator.CreateInstance(swType);
+                dynamic sw = swObj;
+                int hwnd = 0;
+                desktopObj = sw.FindWindowSW(null, null, SwcDesktop, out hwnd, SwfoNeedDispatch);
+                if (desktopObj == null) return false;
+                dynamic desktop = desktopObj;
+                docObj = desktop.Document;
+                if (docObj == null) return false;
+                dynamic doc = docObj;
+                shellObj = doc.Application;
+                if (shellObj == null) return false;
+                dynamic shell = shellObj;
+                shell.ShellExecute(
+                    psi.FileName ?? "",
+                    psi.Arguments ?? "",
+                    psi.WorkingDirectory ?? "",
+                    psi.Verb ?? "",
+                    SwShowNormal);
+                return true;
+            }
+            catch (COMException cex)
+            {
+                // 0x800704C7 = ERROR_CANCELLED ("No" in UAC prompt): treat as handled so we
+                // never fall back to an elevated Process.Start when the user declined UAC.
+                if (cex.ErrorCode == unchecked((int)0x800704C7)) return true;
+                AppLog.Write("ShellLauncher.TryShellExecuteViaDesktop", cex);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("ShellLauncher.TryShellExecuteViaDesktop", ex);
+                return false;
+            }
+            finally
+            {
+                ReleaseCom(shellObj);
+                ReleaseCom(docObj);
+                ReleaseCom(desktopObj);
+                ReleaseCom(swObj);
+            }
+        }
+
+        private static void ReleaseCom(object obj)
+        {
+            if (obj != null && Marshal.IsComObject(obj))
+            {
+                try { Marshal.ReleaseComObject(obj); } catch { }
+            }
+        }
+    }
 }

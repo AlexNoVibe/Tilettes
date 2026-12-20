@@ -55,15 +55,11 @@ namespace WinPanel
             // 2) Plain ShellExecute of the parse name.
             try
             {
-                using (Process.Start(new ProcessStartInfo
+                ShellLauncher.Start(new ProcessStartInfo
                 {
                     FileName = shellPath,
                     UseShellExecute = true
-                }))
-                {
-                    // ShellExecute may hand the work to an existing host and
-                    // return no process - a null return is still a success.
-                }
+                });
                 AppLog.Write("UwpApps: launched " + aumid + " (shellexecute)");
                 return true;
             }
@@ -72,7 +68,7 @@ namespace WinPanel
             // 3) The explorer relay.
             try
             {
-                Process.Start("explorer.exe", shellPath);
+                ShellLauncher.Start("explorer.exe", shellPath);
                 AppLog.Write("UwpApps: launched " + aumid + " (explorer relay)");
                 return true;
             }

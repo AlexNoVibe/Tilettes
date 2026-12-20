@@ -361,7 +361,7 @@ namespace WinPanel
 
         private void OpenUrl(string url)
         {
-            try { Process.Start(url); }
+            try { ShellLauncher.Start(url); }
             catch { }
         }
 

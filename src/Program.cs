@@ -5570,18 +5570,18 @@ namespace WinPanel
                         {
                             System.Diagnostics.ProcessStartInfo fm = BuildShellStart(fmExe, FolderOpenArgs(fmTemplate, fmExe, fileName), fileName);
                             if (!string.IsNullOrEmpty(verb)) fm.Verb = verb;
-                            System.Diagnostics.Process.Start(fm);
+                            ShellLauncher.Start(fm);
                             return;
                         }
                         System.Diagnostics.ProcessStartInfo plain = BuildShellStart(fileName, null, workDir);
                         if (!string.IsNullOrEmpty(verb)) plain.Verb = verb;
-                        System.Diagnostics.Process.Start(plain);
+                        ShellLauncher.Start(plain);
                     }
                     else
                     {
                         System.Diagnostics.ProcessStartInfo psi = BuildShellStart(fileName, arguments, workDir);
                         if (!string.IsNullOrEmpty(verb)) psi.Verb = verb;
-                        System.Diagnostics.Process.Start(psi);
+                        ShellLauncher.Start(psi);
                     }
                 }
                 catch (System.ComponentModel.Win32Exception wex)
@@ -6444,7 +6444,7 @@ namespace WinPanel
                 updateBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(46, 204, 113);
                 updateBtn.Click += (s, e) =>
                 {
-                    try { System.Diagnostics.Process.Start(AppInfo.ReleasesLatestUrl); }
+                    try { ShellLauncher.Start(AppInfo.ReleasesLatestUrl); }
                     catch { }
                 };
                 itemTip.SetToolTip(updateBtn, Loc.S("Version " + v + " is available - click to open the download page",

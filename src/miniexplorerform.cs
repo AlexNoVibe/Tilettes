@@ -1655,12 +1655,12 @@ namespace WinPanel
                     string fmExe, fmTemplate;
                     if (MainForm.TryGetFolderOpenCommand(out fmExe, out fmTemplate))
                     {
-                        Process.Start(MainForm.BuildShellStart(fmExe, MainForm.FolderOpenArgs(fmTemplate, fmExe, path), path));
+                        ShellLauncher.Start(MainForm.BuildShellStart(fmExe, MainForm.FolderOpenArgs(fmTemplate, fmExe, path), path));
                         return;
                     }
                 }
-                if (select) Process.Start("explorer.exe", "/select,\"" + path + "\"");
-                else Process.Start("explorer.exe", "\"" + path + "\"");
+                if (select) ShellLauncher.Start("explorer.exe", "/select,\"" + path + "\"");
+                else ShellLauncher.Start("explorer.exe", "\"" + path + "\"");
             }
             catch { }
         }
@@ -2962,7 +2962,7 @@ namespace WinPanel
 
         private void OpenRealConsole()
         {
-            try { Process.Start("cmd.exe", "/k cd /d \"" + currentPath + "\""); } catch { }
+            try { ShellLauncher.Start("cmd.exe", "/k cd /d \"" + currentPath + "\""); } catch { }
         }
 
         // The title bar and the bottom hint cover the very edge of the form; these
