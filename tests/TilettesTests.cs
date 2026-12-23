@@ -1637,6 +1637,7 @@ namespace WinPanel.Tests
             Check("RunConsoleHost rejects spaces", !ShellLauncher.RunConsoleHost("tilettes_con_a b", "-"), "");
         }
 
+        // Level 2, step 2.8: audit of the eight translation tables.
         private static void TestLocalizationTables()
         {
             Type[] tables = new Type[]
@@ -1654,8 +1655,71 @@ namespace WinPanel.Tests
                     Check("Loc table has Executable: " + t.Name, dict.ContainsKey("Executable:"), "");
                     Check("Loc table has Folder args: " + t.Name, dict.ContainsKey("Folder args:"), "");
                     Check("Loc table has Custom console...: " + t.Name, dict.ContainsKey("Custom console..."), "");
+
+                    // Full audit of every entry: no null values, no blank
+                    // values, and every "%1" placeholder in the English key
+                    // survives in the translation.
+                    int nullValues = 0;
+                    int emptyValues = 0;
+                    int placeholderLoss = 0;
+                    int placeholderKeys = 0;
+                    string firstBadValue = "";
+                    string firstBadPlaceholder = "";
+                    foreach (KeyValuePair<string, string> kv in dict)
+                    {
+                        string key = kv.Key == null ? "" : kv.Key;
+                        if (kv.Value == null)
+                        {
+                            nullValues++;
+                            if (firstBadValue.Length == 0) firstBadValue = key;
+                        }
+                        else if (kv.Value.Trim().Length == 0)
+                        {
+                            emptyValues++;
+                            if (firstBadValue.Length == 0) firstBadValue = key;
+                        }
+                        if (key.IndexOf("%1", StringComparison.Ordinal) >= 0)
+                        {
+                            placeholderKeys++;
+                            if (kv.Value == null ||
+                                kv.Value.IndexOf("%1", StringComparison.Ordinal) < 0)
+                            {
+                                placeholderLoss++;
+                                if (firstBadPlaceholder.Length == 0) firstBadPlaceholder = key;
+                            }
+                        }
+                    }
+                    Check("Loc no null values: " + t.Name, nullValues == 0,
+                        "count=" + nullValues + " first=" + firstBadValue);
+                    Check("Loc no empty values: " + t.Name, emptyValues == 0,
+                        "count=" + emptyValues + " first=" + firstBadValue);
+                    Check("Loc keeps %1 placeholders: " + t.Name, placeholderLoss == 0,
+                        "lost=" + placeholderLoss + " of " + placeholderKeys +
+                        " first=" + firstBadPlaceholder);
+                    Check("Loc has %1 keys to audit: " + t.Name, placeholderKeys > 0,
+                        "keys=" + placeholderKeys);
                 }
             }
+
+            // Supported language codes.
+            Check("Loc: IsSupported ru", Loc.IsSupported("ru"), "");
+            Check("Loc: IsSupported en", Loc.IsSupported("en"), "");
+            Check("Loc: IsSupported is case-insensitive", Loc.IsSupported("RU"), "");
+            Check("Loc: IsSupported rejects xx", !Loc.IsSupported("xx"), "");
+            Check("Loc: IsSupported rejects empty", !Loc.IsSupported(""), "");
+            Check("Loc: IsSupported rejects null", !Loc.IsSupported(null), "");
+            Check("Loc: ten languages registered", Loc.Languages.Length == 10,
+                "count=" + Loc.Languages.Length);
+            foreach (string code in Loc.Languages)
+            {
+                Check("Loc: IsSupported " + code, Loc.IsSupported(code), "");
+                string native = Loc.NativeName(code);
+                Check("Loc: NativeName " + code,
+                    native != null && native.Trim().Length > 0,
+                    native == null ? "null" : native);
+            }
+            CheckEq("Loc: NativeName en", "English", Loc.NativeName("en"));
+            CheckEq("Loc: NativeName unknown falls back to code", "xx", Loc.NativeName("xx"));
         }
     }
 }
