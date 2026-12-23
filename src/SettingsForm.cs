@@ -530,9 +530,9 @@ namespace WinPanel
             };
             UpdateFolderOpenUiState();
 
-            // 3) Ctrl + right-click on a folder tile (and "New window" in Mini Explorer):
+            // 3) Ctrl + click (left or right) on a folder tile (and "New window" in Mini Explorer):
             // Mini Explorer or a chosen console preset with customizable path and %1 args.
-            var lblFolderConsole = new Label { Text = Loc.S("Ctrl+Rt-click console:", "Консоль (Ctrl+ПКМ):"), Left = 20, Top = y, Width = 145, AutoEllipsis = true };
+            var lblFolderConsole = new Label { Text = Loc.S("Ctrl+click console:", "Консоль (Ctrl+клик):"), Left = 20, Top = y, Width = 145, AutoEllipsis = true };
             cmbFolderConsole = new ComboBox { Left = 170, Top = y - 2, Width = 215, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = panelColor, ForeColor = textColor };
             cmbFolderConsole.Items.Add("Mini Explorer");
             cmbFolderConsole.Items.Add("CMD");
@@ -540,8 +540,8 @@ namespace WinPanel
             cmbFolderConsole.Items.Add("Windows Terminal");
             cmbFolderConsole.Items.Add(Loc.S("Custom console...", "Своя консоль..."));
             Tip(cmbFolderConsole,
-                "Opens on Ctrl + right-click on a folder tile and on \"New window\" in Mini Explorer. External consoles always launch as a standard (non-admin) user.",
-                "Открывается по Ctrl+ПКМ по плитке папки и по кнопке «Новое окно» в Mini Explorer. Внешние консоли всегда запускаются от обычного пользователя (без прав админа).");
+                "Opens on Ctrl+click (left or right) on a folder tile and on \"New window\" in Mini Explorer. External consoles always launch as a standard (non-admin) user.",
+                "Открывается по Ctrl+клику (ЛКМ или ПКМ) по плитке папки и по кнопке «Новое окно» в Mini Explorer. Внешние консоли всегда запускаются от обычного пользователя (без прав админа).");
             scrollPanel.Controls.Add(lblFolderConsole);
             scrollPanel.Controls.Add(cmbFolderConsole);
             y += 28;
@@ -968,8 +968,8 @@ namespace WinPanel
             Tip(btnTypeOpen, "Choose the program that opens each file type", "Выбрать программу, открывающую каждый тип файлов");
             y += 36;
 
-            chkMiniExplorer = new CheckBox { Text = "Ctrl+Click a folder opens Mini Explorer", Left = 20, Top = y, Width = 530, Checked = settings.MiniExplorerCtrlClick, ForeColor = textColor };
-            Tip(chkMiniExplorer, "Ctrl+Click on a folder tile opens the mini explorer (file window with console)", "Ctrl+клик по папке открывает мини-проводник (окно файлов с консолью)");
+            chkMiniExplorer = new CheckBox { Text = Loc.S("Ctrl+Click a folder opens Mini Explorer (when selected above)", "Ctrl+клик по папке открывает Mini Explorer (если выбран выше)"), Left = 20, Top = y, Width = 530, Checked = settings.MiniExplorerCtrlClick, ForeColor = textColor };
+            Tip(chkMiniExplorer, "When Mini Explorer is selected in \"Ctrl+click console\", Ctrl+Click on a folder tile opens it. When another console is selected, Ctrl+Click opens that console directly.", "Если в «Консоль (Ctrl+клик)» выбран Mini Explorer — Ctrl+клик открывает его. Если выбрана другая консоль — Ctrl+клик сразу открывает её в папке.");
             y += 30;
 
             y = AddSection("Autostart & tray", "Автозапуск и трей", y);

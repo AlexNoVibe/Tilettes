@@ -5346,6 +5346,11 @@ namespace WinPanel
         // reason on record.
         internal static string ResolveShortcutFolder(string path)
         {
+            return ResolveShortcutFolder(path, false);
+        }
+
+        internal static string ResolveShortcutFolder(string path, bool quiet)
+        {
             if (string.IsNullOrEmpty(path)) return null;
             try
             {
@@ -5367,7 +5372,7 @@ namespace WinPanel
                     string target = ParseLnkLocalBasePath(path);
                     if (!string.IsNullOrEmpty(target) && Directory.Exists(target))
                     {
-                        AppLog.Write("ResolveShortcutFolder: " + path + " -> " + target);
+                        if (!quiet) AppLog.Write("ResolveShortcutFolder: " + path + " -> " + target);
                         return target;
                     }
                     try
@@ -5375,7 +5380,7 @@ namespace WinPanel
                         string com = PanelSearch.ResolveTarget(path);
                         if (!string.IsNullOrEmpty(com) && Directory.Exists(com))
                         {
-                            AppLog.Write("ResolveShortcutFolder: " + path + " -> " + com + " (shell)");
+                            if (!quiet) AppLog.Write("ResolveShortcutFolder: " + path + " -> " + com + " (shell)");
                             return com;
                         }
                     }
@@ -5385,16 +5390,17 @@ namespace WinPanel
                     catch { scanned = null; }
                     if (!string.IsNullOrEmpty(scanned) && Directory.Exists(scanned))
                     {
-                        AppLog.Write("ResolveShortcutFolder: " + path + " -> " + scanned + " (scan)");
+                        if (!quiet) AppLog.Write("ResolveShortcutFolder: " + path + " -> " + scanned + " (scan)");
                         return scanned;
                     }
-                    AppLog.Write("ResolveShortcutFolder: no directory for " + path +
-                                 (string.IsNullOrEmpty(target) ? "" : " (binary parse: " + target + ")"));
+                    if (!quiet)
+                        AppLog.Write("ResolveShortcutFolder: no directory for " + path +
+                                     (string.IsNullOrEmpty(target) ? "" : " (binary parse: " + target + ")"));
                 }
             }
             catch (Exception ex)
             {
-                AppLog.Write("ResolveShortcutFolder: " + ex.Message);
+                if (!quiet) AppLog.Write("ResolveShortcutFolder: " + ex.Message);
             }
             return null;
         }
@@ -5799,12 +5805,20 @@ namespace WinPanel
                         // chosen in the settings. The directory probe runs here on
                         // the worker thread - a network folder must not stall the UI.
                         string fmExe, fmTemplate;
-                        if (TryGetFolderOpenCommand(out fmExe, out fmTemplate) && IsDirectoryPath(fileName))
+                        if (TryGetFolderOpenCommand(out fmExe, out fmTemplate))
                         {
-                            System.Diagnostics.ProcessStartInfo fm = BuildShellStart(fmExe, FolderOpenArgs(fmTemplate, fmExe, fileName), fileName);
-                            if (!string.IsNullOrEmpty(verb)) fm.Verb = verb;
-                            ShellLauncher.Start(fm);
-                            return;
+                            // Also resolve .lnk shortcuts pointing to folders (most
+                            // pinned folder tiles are stored as ico\*.lnk copies).
+                            string folderPath = IsDirectoryPath(fileName) ? fileName : ResolveShortcutFolder(fileName, true);
+                            if (!string.IsNullOrEmpty(folderPath))
+                            {
+                                string fmArgs = FolderOpenArgs(fmTemplate, fmExe, folderPath);
+                                AppLog.Write("StartDetached: folder manager " + fmExe + " " + fmArgs);
+                                System.Diagnostics.ProcessStartInfo fm = BuildShellStart(fmExe, fmArgs, folderPath);
+                                if (!string.IsNullOrEmpty(verb)) fm.Verb = verb;
+                                ShellLauncher.Start(fm);
+                                return;
+                            }
                         }
                         System.Diagnostics.ProcessStartInfo plain = BuildShellStart(fileName, null, workDir);
                         if (!string.IsNullOrEmpty(verb)) plain.Verb = verb;
@@ -8641,21 +8655,14 @@ namespace WinPanel
                             ToggleMultiSelect(tile, item);
                             return;
                         }
-                        if (ctrlClick && settings.MiniExplorerCtrlClick)
+                        if (ctrlClick && (settings.MiniExplorerCtrlClick || !string.IsNullOrWhiteSpace(settings.FolderConsole)))
                         {
-                            // The folder itself, or - for a shortcut to a folder -
-                            // the directory its target points at. A plain
-                            // Directory.Exists on the tile path used to miss .lnk
-                            // tiles, and Ctrl + click fell through to the normal
-                            // launch: Explorer opened instead of the mini explorer.
-                            string ctrlFolder = ResolveShortcutFolder(item == null ? null : item.Path);
-                            if (!string.IsNullOrEmpty(ctrlFolder))
-                            {
-                                OpenMiniExplorer(new ShortcutItem { Path = ctrlFolder });
+                            // When a console preset (CMD / PowerShell / Windows Terminal /
+                            // custom) is configured, Ctrl+click opens that console directly
+                            // in the folder instead of Mini Explorer; when Mini Explorer is
+                            // selected (empty FolderConsole), it opens Mini Explorer.
+                            if (LaunchFolderConsoleOrMini(item))
                                 openedInMini = true;
-                            }
-                            // No directory reachable: the normal launch below
-                            // keeps its old meaning (a dead shortcut still opens).
                         }
                         if (!openedInMini && !settings.TilesOpenByDoubleClick)
                         {
@@ -10021,7 +10028,8 @@ namespace WinPanel
             // own). A shortcut to a folder resolves to its target like on
             // the panel; non-directories keep the regular tile menu.
             string folder = MainForm.ResolveShortcutFolder(child == null ? null : child.Path);
-            if (string.IsNullOrWhiteSpace(settings != null ? settings.FolderConsole : null))
+            Settings active = MainForm.CurrentSettings ?? settings;
+            if (string.IsNullOrWhiteSpace(active != null ? active.FolderConsole : null))
             {
                 if (onOpenMini != null && !string.IsNullOrEmpty(folder))
                 {
@@ -10031,7 +10039,7 @@ namespace WinPanel
                 return false;
             }
             if (string.IsNullOrEmpty(folder)) return false;
-            return MainForm.LaunchFolderConsoleCmd(settings, folder);
+            return MainForm.LaunchFolderConsoleCmd(active, folder);
         }
 
         private void ShowTileMenu(PopupTile tile, ShortcutItem child, Point location)
