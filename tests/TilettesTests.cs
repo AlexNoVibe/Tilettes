@@ -43,6 +43,7 @@ namespace WinPanel.Tests
                 Group(filter, "TestSearchCore", TestSearchCore);
                 Group(filter, "TestRecordsRoundTrip", TestRecordsRoundTrip);
                 Group(filter, "TestZipRoundTrip", TestZipRoundTrip);
+                Group(filter, "TestDataGuard", TestDataGuard);
                 if (RunExtraSuites(filter) > 0) anyGroupRun = true;
             }
             finally
@@ -894,6 +895,54 @@ namespace WinPanel.Tests
             for (int i = 0; i < a.Length; i++)
                 if (a[i] != b[i]) return false;
             return true;
+        }
+
+        // Level 2, step 2.4: DataGuard sets damaged files aside and reports failure.
+        // DataGuard.FlushPending is deliberately NOT called (it shows UI).
+        private static void TestDataGuard()
+        {
+            string path = Path.Combine(tempDir, "broken.xml");
+            File.WriteAllText(path, "corrupt", Encoding.UTF8);
+
+            bool result = true;
+            bool threw = false;
+            try
+            {
+                result = DataGuard.OnReadFailure(path, "ut", new InvalidOperationException("test"));
+            }
+            catch { threw = true; }
+
+            Check("DataGuard: no throw", !threw, "");
+            Check("DataGuard: returns false", !result, "result=" + result);
+            Check("DataGuard: original moved aside", !File.Exists(path), path);
+
+            string[] aside = Directory.GetFiles(tempDir, "broken.xml.broken-*");
+            Check("DataGuard: exactly one damaged copy", aside.Length == 1, "count=" + aside.Length);
+            Check("DataGuard: damaged copy keeps content",
+                aside.Length == 1 && File.ReadAllText(aside[0]) == "corrupt",
+                aside.Length == 1 ? File.ReadAllText(aside[0]) : "");
+
+            // Missing file: still false, no copy is invented.
+            string missing = Path.Combine(tempDir, "no_such.xml");
+            result = true;
+            threw = false;
+            try { result = DataGuard.OnReadFailure(missing, "ut", new InvalidOperationException("test")); }
+            catch { threw = true; }
+            Check("DataGuard: missing file no throw", !threw, "");
+            Check("DataGuard: missing file returns false", !result, "result=" + result);
+            Check("DataGuard: no copy for missing file",
+                Directory.GetFiles(tempDir, "no_such.xml.broken-*").Length == 0, "");
+
+            // Null/empty path and null exception must not crash either.
+            threw = false; result = true;
+            try
+            {
+                result = DataGuard.OnReadFailure(null, "ut", null);
+                result = DataGuard.OnReadFailure("", "ut", null);
+            }
+            catch { threw = true; }
+            Check("DataGuard: null path and exception safe", !threw, "");
+            Check("DataGuard: null path returns false", !result, "result=" + result);
         }
 
         private static void TestMiniExplorerHelpers()
