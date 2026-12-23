@@ -5179,19 +5179,69 @@ namespace WinPanel
             try
             {
                 string p = CurrentSettings != null ? CurrentSettings.FolderOpenProgram : null;
+                if (string.IsNullOrWhiteSpace(p)) return false;
                 string rest;
                 if (!SplitCommandTemplate(p, out exe, out rest)) return false;
-                string name = Path.GetFileName(exe).ToLowerInvariant();
-                if (name == "explorer" || name == "explorer.exe") return false;
-                if (!File.Exists(exe))
+                string resolved = ResolveConsoleExecutable(exe);
+                if (string.IsNullOrEmpty(resolved))
                 {
                     AppLog.Write("FolderOpenProgram not found, using the system default: " + exe);
                     return false;
                 }
+                string name = Path.GetFileName(resolved).ToLowerInvariant();
+                if (name == "explorer" || name == "explorer.exe") return false;
+                exe = resolved;
                 argsTemplate = rest;
                 return true;
             }
-            catch { return false; }
+            catch (Exception ex)
+            {
+                AppLog.Write("TryGetFolderOpenCommand", ex);
+                return false;
+            }
+        }
+
+        internal static string ResolveTotalCommanderExecutable()
+        {
+            try
+            {
+                string envExe = Environment.GetEnvironmentVariable("COMMANDER_EXE");
+                if (!string.IsNullOrEmpty(envExe) && File.Exists(envExe)) return envExe;
+            }
+            catch { }
+            string[] candidates = new string[]
+            {
+                @"C:\totalcmd\TOTALCMD64.EXE",
+                @"C:\totalcmd\TOTALCMD.EXE",
+                @"C:\Program Files\totalcmd\TOTALCMD64.EXE",
+                @"C:\Program Files\Total Commander\TOTALCMD64.EXE",
+                @"C:\Program Files (x86)\totalcmd\TOTALCMD.EXE",
+                @"C:\Program Files (x86)\Total Commander\TOTALCMD.EXE"
+            };
+            foreach (string c in candidates)
+            {
+                try { if (File.Exists(c)) return c; } catch { }
+            }
+            string fromPath = ResolveConsoleExecutable("TOTALCMD64.EXE");
+            if (!string.IsNullOrEmpty(fromPath)) return fromPath;
+            return ResolveConsoleExecutable("TOTALCMD.EXE");
+        }
+
+        internal static string DetectFolderOpenPreset(string exe)
+        {
+            if (string.IsNullOrWhiteSpace(exe)) return "explorer";
+            string name = "";
+            try { name = Path.GetFileNameWithoutExtension(exe.Trim().Trim('"')).ToLowerInvariant(); }
+            catch { name = ""; }
+            if (name == "explorer") return "explorer";
+            if (name.StartsWith("totalcmd", StringComparison.Ordinal)) return "totalcmd";
+            return "custom";
+        }
+
+        internal static string DefaultFolderOpenArgs(string preset)
+        {
+            if (preset == "totalcmd") return "/O \"%1\"";
+            return "\"%1\"";
         }
 
         // Splits a settings command line "exe + arguments" tolerating spaces
@@ -5633,9 +5683,18 @@ namespace WinPanel
             {
                 string cmd = st != null ? st.FolderConsole : null;
                 if (string.IsNullOrWhiteSpace(cmd)) return false;
-                if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return false;
+                if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
+                {
+                    AppLog.Write("LaunchFolderConsole: folder does not exist: " + (folder ?? ""));
+                    return false;
+                }
                 string exe, argsTemplate;
-                if (!SplitCommandTemplate(cmd, out exe, out argsTemplate)) return false;
+                if (!SplitCommandTemplate(cmd, out exe, out argsTemplate))
+                {
+                    AppLog.Write("LaunchFolderConsole: failed to parse command: " + cmd);
+                    ReportLaunchError(Loc.S("Invalid console command: ", "Неверная команда консоли: ") + cmd);
+                    return true;
+                }
                 string resolvedExe = ResolveConsoleExecutable(exe);
                 if (string.IsNullOrEmpty(resolvedExe))
                 {
@@ -5643,13 +5702,16 @@ namespace WinPanel
                     ReportLaunchError(Loc.S("Console not found: ", "Консоль не найдена: ") + exe);
                     return true;
                 }
-                StartDetached(resolvedExe, FolderOpenArgs(argsTemplate, resolvedExe, folder), folder);
+                string finalArgs = FolderOpenArgs(argsTemplate, resolvedExe, folder);
+                AppLog.Write("LaunchFolderConsole: " + resolvedExe + " " + finalArgs + " (cwd=" + folder + ")");
+                StartDetached(resolvedExe, finalArgs, folder);
                 return true;
             }
             catch (Exception ex)
             {
                 AppLog.Write("LaunchFolderConsole", ex);
-                return false;
+                try { ReportLaunchError(Loc.S("Failed to open console: ", "Не удалось открыть консоль: ") + ex.Message); } catch { }
+                return true;
             }
         }
 

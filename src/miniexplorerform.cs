@@ -19,6 +19,19 @@ namespace WinPanel
     {
         [System.Runtime.InteropServices.DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
         private static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+        private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+        private static extern IntPtr CreateCompatibleBitmap(IntPtr hdc, int nWidth, int nHeight);
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+        private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+        private static extern bool DeleteObject(IntPtr hObject);
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+        private static extern bool DeleteDC(IntPtr hdc);
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+        private static extern bool BitBlt(IntPtr hdcDest, int nXDest, int nYDest, int nWidth, int nHeight, IntPtr hdcSrc, int nXSrc, int nYSrc, int dwRop);
+        private const int SRCCOPY = 0x00CC0020;
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern int SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
         [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -116,7 +129,8 @@ namespace WinPanel
         private ShellLauncher.ConsoleHostHandle helperProc;
         private volatile int shellGeneration;
         private StreamWriter shellIn;
-        private Bitmap itemBackBuf;
+        private IntPtr memDc, memBmp, oldMemBmp;
+        private int memBmpW, memBmpH;
         private readonly List<string> cmdHistory = new List<string>();
         private int cmdHistoryPos = 0;
         private const string Sentinel = "__WPMARK__";
@@ -492,7 +506,7 @@ namespace WinPanel
             this.FormClosed += (s, e) =>
             {
                 StopShell();
-                try { if (itemBackBuf != null) { itemBackBuf.Dispose(); itemBackBuf = null; } } catch { }
+                DisposeItemBuffer();
                 try { boldFont.Dispose(); } catch { }
                 foreach (var b in iconCache.Values)
                 {
@@ -1581,6 +1595,15 @@ namespace WinPanel
             if (e.Button != MouseButtons.Right) return;
             if (searchMode) { ShowSearchMenu(e); return; }
             int i = fileList.IndexFromPoint(e.Location);
+            if (MainForm.CtrlHeld() && i >= 0 && i < entries.Count && entries[i].IsDir)
+            {
+                Settings active = MainForm.CurrentSettings ?? settings;
+                if (active != null && !string.IsNullOrWhiteSpace(active.FolderConsole))
+                {
+                    if (MainForm.LaunchFolderConsoleCmd(active, entries[i].FullPath))
+                        return;
+                }
+            }
             var m = new ContextMenu();
             if (i >= 0 && i < entries.Count && i < fileList.Items.Count)
             {
@@ -1699,25 +1722,110 @@ namespace WinPanel
             catch { }
         }
 
+        private void DisposeItemBuffer()
+        {
+            try
+            {
+                if (memDc != IntPtr.Zero)
+                {
+                    if (oldMemBmp != IntPtr.Zero)
+                    {
+                        SelectObject(memDc, oldMemBmp);
+                        oldMemBmp = IntPtr.Zero;
+                    }
+                    if (memBmp != IntPtr.Zero)
+                    {
+                        DeleteObject(memBmp);
+                        memBmp = IntPtr.Zero;
+                    }
+                    DeleteDC(memDc);
+                    memDc = IntPtr.Zero;
+                }
+                else if (memBmp != IntPtr.Zero)
+                {
+                    DeleteObject(memBmp);
+                    memBmp = IntPtr.Zero;
+                }
+            }
+            catch { }
+            memBmpW = 0;
+            memBmpH = 0;
+        }
+
+        // Buffers a single owner-draw row in a screen-compatible GDI memory DC
+        // (CreateCompatibleBitmap + BitBlt) instead of a 32bpp ARGB Bitmap so
+        // GDI TextRenderer.DrawText keeps full native ClearType sharpness.
         private void DrawItemBuffered(DrawItemEventArgs e, Action<Graphics, Rectangle> draw)
         {
             Rectangle bounds = e.Bounds;
             if (bounds.Width <= 0 || bounds.Height <= 0) return;
-            if (itemBackBuf == null || itemBackBuf.Width < bounds.Width || itemBackBuf.Height < bounds.Height)
+
+            IntPtr dstHdc = IntPtr.Zero;
+            try
             {
-                int oldW = itemBackBuf != null ? itemBackBuf.Width : 0;
-                int oldH = itemBackBuf != null ? itemBackBuf.Height : 0;
-                try { if (itemBackBuf != null) itemBackBuf.Dispose(); } catch { }
-                int nw = Math.Max(bounds.Width, oldW);
-                int nh = Math.Max(bounds.Height, oldH);
-                // Reallocate generously to avoid churn while resizing.
-                itemBackBuf = new Bitmap(Math.Max(64, nw), Math.Max(24, nh));
+                dstHdc = e.Graphics.GetHdc();
+                if (memDc == IntPtr.Zero || memBmp == IntPtr.Zero || memBmpW < bounds.Width || memBmpH < bounds.Height)
+                {
+                    int nw = Math.Max(64, Math.Max(bounds.Width, memBmpW));
+                    int nh = Math.Max(24, Math.Max(bounds.Height, memBmpH));
+                    if (memDc == IntPtr.Zero)
+                        memDc = CreateCompatibleDC(dstHdc);
+                    if (memDc != IntPtr.Zero)
+                    {
+                        IntPtr newBmp = CreateCompatibleBitmap(dstHdc, nw, nh);
+                        if (newBmp != IntPtr.Zero)
+                        {
+                            IntPtr prev = SelectObject(memDc, newBmp);
+                            if (prev != IntPtr.Zero)
+                            {
+                                if (oldMemBmp == IntPtr.Zero) oldMemBmp = prev;
+                                else if (memBmp != IntPtr.Zero) DeleteObject(memBmp);
+                                memBmp = newBmp;
+                                memBmpW = nw;
+                                memBmpH = nh;
+                            }
+                            else
+                            {
+                                DeleteObject(newBmp);
+                            }
+                        }
+                    }
+                }
             }
-            using (var bg = Graphics.FromImage(itemBackBuf))
+            finally
+            {
+                if (dstHdc != IntPtr.Zero)
+                {
+                    try { e.Graphics.ReleaseHdc(dstHdc); } catch { }
+                    dstHdc = IntPtr.Zero;
+                }
+            }
+
+            if (memDc == IntPtr.Zero || memBmp == IntPtr.Zero || memBmpW < bounds.Width || memBmpH < bounds.Height)
+            {
+                // Fallback: draw directly if GDI allocation failed.
+                draw(e.Graphics, bounds);
+                return;
+            }
+
+            using (var bg = Graphics.FromHdc(memDc))
             {
                 draw(bg, new Rectangle(0, 0, bounds.Width, bounds.Height));
             }
-            e.Graphics.DrawImage(itemBackBuf, bounds, new Rectangle(0, 0, bounds.Width, bounds.Height), GraphicsUnit.Pixel);
+
+            dstHdc = IntPtr.Zero;
+            try
+            {
+                dstHdc = e.Graphics.GetHdc();
+                BitBlt(dstHdc, bounds.Left, bounds.Top, bounds.Width, bounds.Height, memDc, 0, 0, SRCCOPY);
+            }
+            finally
+            {
+                if (dstHdc != IntPtr.Zero)
+                {
+                    try { e.Graphics.ReleaseHdc(dstHdc); } catch { }
+                }
+            }
         }
 
         private void FileList_DrawItem(object sender, DrawItemEventArgs e)
@@ -3143,7 +3251,28 @@ namespace WinPanel
 
         private void OpenRealConsole()
         {
-            try { ShellLauncher.Start("cmd.exe", "/k cd /d \"" + currentPath + "\""); } catch { }
+            try
+            {
+                Settings active = MainForm.CurrentSettings ?? settings;
+                if (active != null && !string.IsNullOrWhiteSpace(active.FolderConsole))
+                {
+                    if (MainForm.LaunchFolderConsoleCmd(active, currentPath))
+                        return;
+                }
+                string cmdExe = "cmd.exe";
+                try
+                {
+                    string sysCmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+                    if (File.Exists(sysCmd)) cmdExe = sysCmd;
+                }
+                catch { }
+                ShellLauncher.Start(cmdExe, "/k cd /d \"" + currentPath + "\"");
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("MiniExplorer.OpenRealConsole", ex);
+                AppendConsole(Loc.S("Failed to open console window: ", "Не удалось открыть окно консоли: ") + ex.Message, Color.FromArgb(220, 90, 90));
+            }
         }
 
         // Owner-draw ListBox that skips erasing rows in WM_ERASEBKGND (only the

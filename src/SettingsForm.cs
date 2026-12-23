@@ -49,7 +49,14 @@ namespace WinPanel
         private CheckBox chkSearchMeta, chkSearchPaths, chkSearchDesc, chkSearchStart;
         private ComboBox cmbTileOpen, cmbSearchOpen;
         private NumericUpDown numFolderExit;
+    private ComboBox cmbFolderOpen;
     private TextBox txtFolderOpenProgram;
+    private TextBox txtFolderOpenArgs;
+    private Button btnPickFm;
+    private Label lblFolderOpenExe, lblFolderOpenArgs, lblFolderOpenStatus;
+    private System.Windows.Forms.Timer folderOpenStatusTimer;
+    private bool loadingFolderOpen;
+    private static readonly string[] FolderOpenPresetKeys = new string[] { "explorer", "totalcmd", "custom" };
     private ComboBox cmbFolderConsole;
     private TextBox txtFolderConsoleExe;
     private TextBox txtFolderConsoleArgs;
@@ -404,65 +411,143 @@ namespace WinPanel
             y += 30;
 
             y = AddSection("Folders", "Папки", y);
-            var lblFolders = new Label { Text = "Open folders in:", Left = 20, Top = y, Width = 120 };
-            cmbFolders = new ComboBox { Left = 150, Top = y - 2, Width = 140, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = panelColor, ForeColor = textColor };
+            // 1) Virtual folder groups on the Tilettes panel (not disk folders).
+            var lblFolders = new Label { Text = Loc.S("Folder groups:", "Группы-папки:"), Left = 20, Top = y, Width = 145, AutoEllipsis = true };
+            cmbFolders = new ComboBox { Left = 170, Top = y - 2, Width = 175, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = panelColor, ForeColor = textColor };
             cmbFolders.Items.Add(Loc.S("Same window"));
             cmbFolders.Items.Add(Loc.S("Popup window"));
             cmbFolders.SelectedIndex = settings.OpenFoldersInPopup ? 1 : 0;
-            numFolderExit = new NumericUpDown { Left = 296, Top = y - 2, Width = 56, Maximum = 600, Minimum = 0, Value = Math.Max(0, Math.Min(600, settings.FolderAutoExitSeconds)), BackColor = panelColor, ForeColor = textColor, BorderStyle = BorderStyle.FixedSingle };
-            var lblExit = new Label { Text = Loc.S("sec idle", "сек простоя"), Left = 358, Top = y, Width = 105 };
-            Tip(cmbFolders, "Where folder tiles open their contents", "Где открывать содержимое папок");
+            numFolderExit = new NumericUpDown { Left = 352, Top = y - 2, Width = 54, Maximum = 600, Minimum = 0, Value = Math.Max(0, Math.Min(600, settings.FolderAutoExitSeconds)), BackColor = panelColor, ForeColor = textColor, BorderStyle = BorderStyle.FixedSingle };
+            var lblExit = new Label { Text = Loc.S("sec idle", "сек простоя"), Left = 412, Top = y, Width = 120 };
+            Tip(cmbFolders, "Where virtual folder groups on the Tilettes panel open their contents", "Где открывать содержимое папок-групп на панели Плиточек");
             var exitTip = new ToolTip();
             exitTip.SetToolTip(numFolderExit, Loc.S("Return from a folder after this many seconds without activity (0 = off)", "Выходить из папки после стольких секунд без активности (0 = выкл)"));
             y += 30;
 
-            // Program that opens directories instead of Explorer (empty = system
-            // default). Editable: type a path or pick one with "...".
-            var lblOpenWith = new Label { Text = Loc.S("Open folders with:", "Папки открывать через:"), Left = 20, Top = y, Width = 130 };
-            txtFolderOpenProgram = new TextBox { Left = 150, Top = y - 2, Width = 380, Text = settings.FolderOpenProgram ?? "", BorderStyle = BorderStyle.FixedSingle, BackColor = panelColor, ForeColor = textColor };
-            var btnPickFm = new Button { Text = "...", Left = 536, Top = y - 3, Width = 32, Height = txtFolderOpenProgram.Height + 2, FlatStyle = FlatStyle.Flat, BackColor = panelColor, ForeColor = textColor, Cursor = Cursors.Hand };
-            btnPickFm.FlatAppearance.BorderSize = 0;
-            btnPickFm.Click += (s, e) =>
-            {
-                using (var ofd = new OpenFileDialog())
-                {
-                    ofd.Title = Loc.S("Program that opens folders", "Программа для открытия папок");
-                    ofd.Filter = Loc.S("Programs (*.exe)|*.exe|All files (*.*)|*.*", "Программы (*.exe)|*.exe|Все файлы (*.*)|*.*");
-                    try
-                    {
-                        string cur = (txtFolderOpenProgram.Text ?? "").Trim();
-                        if (cur.Length > 0 && File.Exists(cur)) ofd.InitialDirectory = Path.GetDirectoryName(cur);
-                        else if (Directory.Exists(@"C:\Program Files")) ofd.InitialDirectory = @"C:\Program Files";
-                    }
-                    catch { }
-                    if (ofd.ShowDialog(this) == DialogResult.OK) txtFolderOpenProgram.Text = ofd.FileName;
-                }
-            };
-            Tip(txtFolderOpenProgram, "Total Commander etc.: the .exe that opens directory tiles and \"open containing folder\". %1 marks the folder position; without %1 the folder is appended at the end, e.g. C:\\totalcmd\\TOTALCMD64.EXE /O \"%1\". Empty or explorer.exe = the system default. For Total Commander /O is added automatically",
-                "Total Commander и т.п.: .exe, которым открываются папки и «открыть содержащую папку». %1 — место подставляемой папки; если %1 не указан, папка добавится в конец команды, например C:\\totalcmd\\TOTALCMD64.EXE /O \"%1\". Пусто или explorer.exe — системный проводник. Для Total Commander ключ /O подставляется автоматически");
+            // 2) File manager for opening disk folders on left-click / "Open containing folder".
+            var lblOpenWith = new Label { Text = Loc.S("Folder manager:", "Файлы (ЛКМ):"), Left = 20, Top = y, Width = 145, AutoEllipsis = true };
+            cmbFolderOpen = new ComboBox { Left = 170, Top = y - 2, Width = 215, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = panelColor, ForeColor = textColor };
+            cmbFolderOpen.Items.Add(Loc.S("Windows Explorer (default)", "Проводник Windows"));
+            cmbFolderOpen.Items.Add("Total Commander");
+            cmbFolderOpen.Items.Add(Loc.S("Custom program...", "Своя программа..."));
+            Tip(cmbFolderOpen,
+                "Program that opens disk folder tiles on normal click and \"Open containing folder\".",
+                "Программа, открывающая папки диска по обычному клику и «Открыть содержащую папку».");
             scrollPanel.Controls.Add(lblOpenWith);
+            scrollPanel.Controls.Add(cmbFolderOpen);
+            y += 28;
+
+            lblFolderOpenExe = new Label { Text = Loc.S("Executable:", "Путь к .exe:"), Left = 20, Top = y, Width = 145, ForeColor = UiPalette.Dim, AutoEllipsis = true };
+            txtFolderOpenProgram = new TextBox { Left = 170, Top = y - 2, Width = 360, BorderStyle = BorderStyle.FixedSingle, BackColor = panelColor, ForeColor = textColor };
+            btnPickFm = new Button { Text = "...", Left = 536, Top = y - 3, Width = 32, Height = txtFolderOpenProgram.Height + 2, FlatStyle = FlatStyle.Flat, BackColor = panelColor, ForeColor = textColor, Cursor = Cursors.Hand };
+            btnPickFm.FlatAppearance.BorderSize = 0;
+            btnPickFm.Click += (s, e) => PickFolderOpenExecutable();
+            Tip(txtFolderOpenProgram,
+                "Total Commander etc.: path to the .exe that opens disk folders. Use \"...\" to browse.",
+                "Total Commander и т.п.: путь к .exe для открытия папок. Нажмите «...», чтобы выбрать файл.");
+            scrollPanel.Controls.Add(lblFolderOpenExe);
             scrollPanel.Controls.Add(txtFolderOpenProgram);
             scrollPanel.Controls.Add(btnPickFm);
-            y += 30;
+            y += 28;
 
-            // Ctrl + right-click on a folder tile: Mini Explorer or a chosen
-            // console preset with customizable executable path and %1 args.
-            var lblFolderConsole = new Label { Text = Loc.S("Ctrl+Rt-click console:", "Ctrl+ПКМ консоль:"), Left = 20, Top = y, Width = 130 };
-            cmbFolderConsole = new ComboBox { Left = 150, Top = y - 2, Width = 200, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = panelColor, ForeColor = textColor };
+            lblFolderOpenArgs = new Label { Text = Loc.S("Folder args:", "Аргументы папки:"), Left = 20, Top = y, Width = 145, ForeColor = UiPalette.Dim, AutoEllipsis = true };
+            txtFolderOpenArgs = new TextBox { Left = 170, Top = y - 2, Width = 360, BorderStyle = BorderStyle.FixedSingle, BackColor = panelColor, ForeColor = textColor };
+            Tip(txtFolderOpenArgs,
+                "Arguments passed to the folder manager. %1 = folder path, e.g. /O \"%1\" for Total Commander.",
+                "Аргументы запуска. %1 — путь к папке, например /O \"%1\" для Total Commander.");
+            scrollPanel.Controls.Add(lblFolderOpenArgs);
+            scrollPanel.Controls.Add(txtFolderOpenArgs);
+            y += 24;
+
+            lblFolderOpenStatus = new Label { Left = 170, Top = y, Width = 398, Height = 18, AutoEllipsis = true, ForeColor = UiPalette.Dim };
+            scrollPanel.Controls.Add(lblFolderOpenStatus);
+            y += 26;
+
+            loadingFolderOpen = true;
+            try
+            {
+                string fmExe = "", fmArgs = "";
+                string savedFm = settings.FolderOpenProgram ?? "";
+                if (!string.IsNullOrWhiteSpace(savedFm))
+                    MainForm.SplitCommandTemplate(savedFm, out fmExe, out fmArgs);
+                string fmPreset = (settings.FolderOpenPreset ?? "").Trim().ToLowerInvariant();
+                if (Array.IndexOf(FolderOpenPresetKeys, fmPreset) < 0)
+                    fmPreset = string.IsNullOrWhiteSpace(savedFm) ? "explorer" : MainForm.DetectFolderOpenPreset(fmExe);
+                int fmIdx = Array.IndexOf(FolderOpenPresetKeys, fmPreset);
+                if (fmIdx < 0) fmIdx = 0;
+                cmbFolderOpen.SelectedIndex = fmIdx;
+                if (fmPreset != "explorer")
+                {
+                    if (string.IsNullOrWhiteSpace(fmExe) && fmPreset == "totalcmd")
+                    {
+                        string tcFound = MainForm.ResolveTotalCommanderExecutable();
+                        txtFolderOpenProgram.Text = !string.IsNullOrEmpty(tcFound) ? tcFound : @"C:\totalcmd\TOTALCMD64.EXE";
+                        txtFolderOpenArgs.Text = MainForm.DefaultFolderOpenArgs("totalcmd");
+                    }
+                    else
+                    {
+                        txtFolderOpenProgram.Text = fmExe ?? "";
+                        txtFolderOpenArgs.Text = fmArgs ?? "";
+                    }
+                }
+            }
+            finally { loadingFolderOpen = false; }
+
+            folderOpenStatusTimer = new System.Windows.Forms.Timer { Interval = 250 };
+            folderOpenStatusTimer.Tick += (s, e) =>
+            {
+                folderOpenStatusTimer.Stop();
+                UpdateFolderOpenStatus();
+            };
+            this.FormClosed += (s, e) =>
+            {
+                try { if (folderOpenStatusTimer != null) { folderOpenStatusTimer.Stop(); folderOpenStatusTimer.Dispose(); folderOpenStatusTimer = null; } } catch { }
+            };
+
+            cmbFolderOpen.SelectedIndexChanged += (s, e) =>
+            {
+                if (loadingFolderOpen) return;
+                if (folderOpenStatusTimer != null) folderOpenStatusTimer.Stop();
+                string key = GetFolderOpenPresetKey();
+                if (key == "explorer")
+                {
+                    txtFolderOpenProgram.Text = "";
+                    txtFolderOpenArgs.Text = "";
+                }
+                else if (key == "totalcmd")
+                {
+                    string tcFound = MainForm.ResolveTotalCommanderExecutable();
+                    txtFolderOpenProgram.Text = !string.IsNullOrEmpty(tcFound) ? tcFound : @"C:\totalcmd\TOTALCMD64.EXE";
+                    txtFolderOpenArgs.Text = MainForm.DefaultFolderOpenArgs("totalcmd");
+                }
+                UpdateFolderOpenUiState();
+            };
+            txtFolderOpenProgram.TextChanged += (s, e) =>
+            {
+                if (loadingFolderOpen || folderOpenStatusTimer == null) return;
+                folderOpenStatusTimer.Stop();
+                folderOpenStatusTimer.Start();
+            };
+            UpdateFolderOpenUiState();
+
+            // 3) Ctrl + right-click on a folder tile (and "New window" in Mini Explorer):
+            // Mini Explorer or a chosen console preset with customizable path and %1 args.
+            var lblFolderConsole = new Label { Text = Loc.S("Ctrl+Rt-click console:", "Консоль (Ctrl+ПКМ):"), Left = 20, Top = y, Width = 145, AutoEllipsis = true };
+            cmbFolderConsole = new ComboBox { Left = 170, Top = y - 2, Width = 215, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = panelColor, ForeColor = textColor };
             cmbFolderConsole.Items.Add("Mini Explorer");
             cmbFolderConsole.Items.Add("CMD");
             cmbFolderConsole.Items.Add("PowerShell");
             cmbFolderConsole.Items.Add("Windows Terminal");
             cmbFolderConsole.Items.Add(Loc.S("Custom console...", "Своя консоль..."));
             Tip(cmbFolderConsole,
-                "What opens on Ctrl + right-click on a folder tile. External consoles always launch as a standard (non-admin) user.",
-                "Что открывать по Ctrl + ПКМ по плитке папки. Внешние консоли всегда запускаются от обычного пользователя (без прав админа).");
+                "Opens on Ctrl + right-click on a folder tile and on \"New window\" in Mini Explorer. External consoles always launch as a standard (non-admin) user.",
+                "Открывается по Ctrl+ПКМ по плитке папки и по кнопке «Новое окно» в Mini Explorer. Внешние консоли всегда запускаются от обычного пользователя (без прав админа).");
             scrollPanel.Controls.Add(lblFolderConsole);
             scrollPanel.Controls.Add(cmbFolderConsole);
             y += 28;
 
-            lblFolderConsoleExe = new Label { Text = Loc.S("Executable:", "Путь к .exe:"), Left = 20, Top = y, Width = 128, ForeColor = UiPalette.Dim, AutoEllipsis = true };
-            txtFolderConsoleExe = new TextBox { Left = 150, Top = y - 2, Width = 380, BorderStyle = BorderStyle.FixedSingle, BackColor = panelColor, ForeColor = textColor };
+            lblFolderConsoleExe = new Label { Text = Loc.S("Executable:", "Путь к .exe:"), Left = 20, Top = y, Width = 145, ForeColor = UiPalette.Dim, AutoEllipsis = true };
+            txtFolderConsoleExe = new TextBox { Left = 170, Top = y - 2, Width = 360, BorderStyle = BorderStyle.FixedSingle, BackColor = panelColor, ForeColor = textColor };
             btnPickConsole = new Button { Text = "...", Left = 536, Top = y - 3, Width = 32, Height = txtFolderConsoleExe.Height + 2, FlatStyle = FlatStyle.Flat, BackColor = panelColor, ForeColor = textColor, Cursor = Cursors.Hand };
             btnPickConsole.FlatAppearance.BorderSize = 0;
             btnPickConsole.Click += (s, e) => PickConsoleExecutable();
@@ -474,8 +559,8 @@ namespace WinPanel
             scrollPanel.Controls.Add(btnPickConsole);
             y += 28;
 
-            lblFolderConsoleArgs = new Label { Text = Loc.S("Folder args:", "Аргументы папки:"), Left = 20, Top = y, Width = 128, ForeColor = UiPalette.Dim, AutoEllipsis = true };
-            txtFolderConsoleArgs = new TextBox { Left = 150, Top = y - 2, Width = 380, BorderStyle = BorderStyle.FixedSingle, BackColor = panelColor, ForeColor = textColor };
+            lblFolderConsoleArgs = new Label { Text = Loc.S("Folder args:", "Аргументы папки:"), Left = 20, Top = y, Width = 145, ForeColor = UiPalette.Dim, AutoEllipsis = true };
+            txtFolderConsoleArgs = new TextBox { Left = 170, Top = y - 2, Width = 360, BorderStyle = BorderStyle.FixedSingle, BackColor = panelColor, ForeColor = textColor };
             Tip(txtFolderConsoleArgs,
                 "Arguments passed to the console. %1 = folder path, e.g. /K cd /d \"%1\" (CMD), -NoExit -Command \"Set-Location -LiteralPath '%1'\" (PowerShell), -d \"%1\" (Windows Terminal).",
                 "Аргументы запуска консоли. %1 — путь к папке, например: /K cd /d \"%1\" (CMD), -NoExit -Command \"Set-Location -LiteralPath '%1'\" (PowerShell), -d \"%1\" (Windows Terminal).");
@@ -483,7 +568,7 @@ namespace WinPanel
             scrollPanel.Controls.Add(txtFolderConsoleArgs);
             y += 24;
 
-            lblFolderConsoleStatus = new Label { Left = 150, Top = y, Width = 418, Height = 18, AutoEllipsis = true, ForeColor = UiPalette.Dim };
+            lblFolderConsoleStatus = new Label { Left = 170, Top = y, Width = 398, Height = 18, AutoEllipsis = true, ForeColor = UiPalette.Dim };
             scrollPanel.Controls.Add(lblFolderConsoleStatus);
             y += 24;
 
@@ -1249,6 +1334,87 @@ namespace WinPanel
             SetHotkeyValue(combo);
         }
 
+        private string GetFolderOpenPresetKey()
+        {
+            if (cmbFolderOpen == null) return "explorer";
+            int idx = cmbFolderOpen.SelectedIndex;
+            if (idx < 0 || idx >= FolderOpenPresetKeys.Length) return "explorer";
+            return FolderOpenPresetKeys[idx];
+        }
+
+        private void PickFolderOpenExecutable()
+        {
+            using (var ofd = new OpenFileDialog())
+            {
+                ofd.Title = Loc.S("Program that opens folders", "Программа для открытия папок");
+                ofd.Filter = Loc.S("Programs (*.exe)|*.exe|All files (*.*)|*.*", "Программы (*.exe)|*.exe|Все файлы (*.*)|*.*");
+                try
+                {
+                    string cur = (txtFolderOpenProgram.Text ?? "").Trim().Trim('"');
+                    string resolved = MainForm.ResolveConsoleExecutable(cur);
+                    if (!string.IsNullOrEmpty(resolved))
+                        ofd.InitialDirectory = Path.GetDirectoryName(resolved);
+                    else if (cur.Length > 0 && Directory.Exists(Path.GetDirectoryName(cur)))
+                        ofd.InitialDirectory = Path.GetDirectoryName(cur);
+                    else if (Directory.Exists(@"C:\Program Files"))
+                        ofd.InitialDirectory = @"C:\Program Files";
+                }
+                catch { }
+                if (ofd.ShowDialog(this) == DialogResult.OK)
+                {
+                    txtFolderOpenProgram.Text = ofd.FileName;
+                    if (folderOpenStatusTimer != null) folderOpenStatusTimer.Stop();
+                    UpdateFolderOpenStatus();
+                }
+            }
+        }
+
+        private void UpdateFolderOpenUiState()
+        {
+            bool custom = GetFolderOpenPresetKey() != "explorer";
+            if (lblFolderOpenExe != null) lblFolderOpenExe.Enabled = custom;
+            if (txtFolderOpenProgram != null) txtFolderOpenProgram.Enabled = custom;
+            if (btnPickFm != null) btnPickFm.Enabled = custom;
+            if (lblFolderOpenArgs != null) lblFolderOpenArgs.Enabled = custom;
+            if (txtFolderOpenArgs != null) txtFolderOpenArgs.Enabled = custom;
+            UpdateFolderOpenStatus();
+        }
+
+        private void UpdateFolderOpenStatus()
+        {
+            if (lblFolderOpenStatus == null) return;
+            string key = GetFolderOpenPresetKey();
+            bool light = UiPalette.IsLight;
+            if (key == "explorer")
+            {
+                lblFolderOpenStatus.ForeColor = UiPalette.Dim;
+                lblFolderOpenStatus.Text = Loc.S("System Windows Explorer opens folders.", "Папки открываются системным проводником Windows.");
+                return;
+            }
+            string exe = (txtFolderOpenProgram != null ? txtFolderOpenProgram.Text : "") ?? "";
+            exe = exe.Trim();
+            if (exe.Length == 0)
+            {
+                lblFolderOpenStatus.ForeColor = light ? Color.FromArgb(190, 60, 20) : Color.FromArgb(235, 130, 80);
+                lblFolderOpenStatus.Text = Loc.S("Specify the executable path (use \"...\").", "Укажите путь к .exe (кнопка «...»).");
+                return;
+            }
+            string resolved = MainForm.ResolveConsoleExecutable(exe);
+            if (!string.IsNullOrEmpty(resolved))
+            {
+                lblFolderOpenStatus.ForeColor = light ? Color.FromArgb(35, 125, 55) : Color.FromArgb(120, 200, 135);
+                lblFolderOpenStatus.Text = Loc.S("Found: ", "Найдено: ") + resolved;
+            }
+            else
+            {
+                string presetLabel = (cmbFolderOpen != null && cmbFolderOpen.SelectedItem != null)
+                    ? cmbFolderOpen.SelectedItem.ToString()
+                    : key;
+                lblFolderOpenStatus.ForeColor = light ? Color.FromArgb(190, 60, 20) : Color.FromArgb(235, 130, 80);
+                lblFolderOpenStatus.Text = Loc.S("Not found for ", "Не найдено для ") + presetLabel + ": " + exe + Loc.S(" — pick via \"...\"", " — укажите через «...»");
+            }
+        }
+
         private string GetFolderConsolePresetKey()
         {
             if (cmbFolderConsole == null) return "mini";
@@ -1278,6 +1444,7 @@ namespace WinPanel
                 if (ofd.ShowDialog(this) == DialogResult.OK)
                 {
                     txtFolderConsoleExe.Text = ofd.FileName;
+                    if (folderConsoleStatusTimer != null) folderConsoleStatusTimer.Stop();
                     UpdateFolderConsoleStatus();
                 }
             }
@@ -1500,7 +1667,33 @@ namespace WinPanel
                 : "";
             settings.MinimizeToTray = chkMinimizeToTray.Checked;
             settings.OpenFoldersInPopup = cmbFolders.SelectedIndex == 1;
-            settings.FolderOpenProgram = (txtFolderOpenProgram.Text ?? "").Trim();
+            string fmPreset = GetFolderOpenPresetKey();
+            if (fmPreset == "explorer")
+            {
+                settings.FolderOpenProgram = "";
+                settings.FolderOpenPreset = "explorer";
+            }
+            else
+            {
+                string fmExe = (txtFolderOpenProgram.Text ?? "").Trim();
+                string fmArgs = (txtFolderOpenArgs.Text ?? "").Trim();
+                string fmResolved = MainForm.ResolveConsoleExecutable(fmExe);
+                if (string.IsNullOrEmpty(fmResolved))
+                {
+                    string presetLabel = cmbFolderOpen.SelectedItem != null ? cmbFolderOpen.SelectedItem.ToString() : fmPreset;
+                    string msg = string.IsNullOrEmpty(fmExe)
+                        ? Loc.S("No executable specified for \"", "Не указан путь к .exe для «") + presetLabel + Loc.S("\". Choose the program executable?", "». Указать файл программы?")
+                        : Loc.S("Executable not found for \"", "Для «") + presetLabel + Loc.S("\":\n", "» не найден исполняемый файл:\n") + fmExe + "\n\n" + Loc.S("Choose the right executable path?", "Указать правильный путь к .exe?");
+                    if (ConfirmDialog.ShowConfirm(this, Loc.S("Program path not found", "Путь к программе не найден"), msg, null, Loc.S("Choose path...", "Указать путь...")))
+                    {
+                        PickFolderOpenExecutable();
+                    }
+                    try { txtFolderOpenProgram.Focus(); } catch { }
+                    return;
+                }
+                settings.FolderOpenProgram = MainForm.ComposeFolderConsoleCommand(fmExe, fmArgs);
+                settings.FolderOpenPreset = fmPreset;
+            }
             string conPreset = GetFolderConsolePresetKey();
             if (conPreset == "mini")
             {

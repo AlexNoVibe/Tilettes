@@ -55,6 +55,10 @@ namespace WinPanel
         // quoted argument.
         public string FolderOpenProgram { get; set; }
 
+        // Preset selected in Settings ("explorer", "totalcmd", "custom").
+        // Empty = auto-detect from FolderOpenProgram for backward compatibility.
+        public string FolderOpenPreset { get; set; }
+
         // Ctrl + right-click on a folder tile runs this command with the folder
         // as the parameter ("%1" = the quoted folder path), e.g. wt -d "%1".
         // Empty = Mini Explorer opens on the folder.
@@ -214,6 +218,7 @@ namespace WinPanel
             ConsoleFontSizeX10 = 140;
             FolderAutoExitSeconds = 15;
             FolderOpenProgram = "";
+            FolderOpenPreset = "";
             FolderConsole = "";
             FolderConsolePreset = "";
             Language = "ru";
@@ -447,9 +452,11 @@ namespace WinPanel
 
                 int faеx;
                 if (int.TryParse(ini.Read("FolderAutoExitSeconds"), out faеx)) s.FolderAutoExitSeconds = faеx;
-                string fop = ini.Read("FolderOpenProgram");
+                string fop = ini.ReadRaw("FolderOpenProgram");
                 if (fop != null) s.FolderOpenProgram = fop;
-                string fcon = ini.Read("FolderConsole");
+                string fopp = ini.Read("FolderOpenPreset");
+                if (fopp != null) s.FolderOpenPreset = fopp;
+                string fcon = ini.ReadRaw("FolderConsole");
                 if (fcon != null) s.FolderConsole = fcon;
                 string fconp = ini.Read("FolderConsolePreset");
                 if (fconp != null) s.FolderConsolePreset = fconp;
@@ -616,6 +623,7 @@ namespace WinPanel
                     "ConsoleFontSizeX10=" + ConsoleFontSizeX10,
                     "FolderAutoExitSeconds=" + FolderAutoExitSeconds,
                     "FolderOpenProgram=" + (FolderOpenProgram ?? ""),
+                    "FolderOpenPreset=" + (FolderOpenPreset ?? ""),
                     "FolderConsole=" + (FolderConsole ?? ""),
                     "FolderConsolePreset=" + (FolderConsolePreset ?? ""),
                     "Language=" + (string.IsNullOrEmpty(Language) ? "ru" : Language),
