@@ -45,6 +45,7 @@ namespace WinPanel.Tests
                 Group(filter, "TestZipRoundTrip", TestZipRoundTrip);
                 Group(filter, "TestDataGuard", TestDataGuard);
                 Group(filter, "TestSettingsRoundTrip", TestSettingsRoundTrip);
+                Group(filter, "TestBookmarksAndFileTypes", TestBookmarksAndFileTypes);
                 if (RunExtraSuites(filter) > 0) anyGroupRun = true;
             }
             finally
@@ -1140,6 +1141,328 @@ namespace WinPanel.Tests
                 laptop.WindowX + laptop.StartupWidth <= 1024 - 8,
                 "x=" + laptop.WindowX + " y=" + laptop.WindowY +
                 " w=" + laptop.StartupWidth + " h=" + laptop.StartupHeight);
+        }
+
+        // Level 2, step 2.6: bookmarks store and user file type rules.
+        private static void TestBookmarksAndFileTypes()
+        {
+            // Global FileTypes rules must survive this group untouched.
+            List<FileTypeRule> savedRules = FileTypes.CloneRules();
+            try
+            {
+                // ---------- bookmarks ----------
+                string bmPath = Path.Combine(tempDir, "bookmarks.xml");
+
+                // Round trip with cyrillic names, a group and a child command.
+                var mine = new List<ExplorerBookmark>();
+                ExplorerBookmark group = new ExplorerBookmark();
+                group.Kind = "group";
+                group.Name = "Мои команды";
+                ExplorerBookmark cmd = new ExplorerBookmark();
+                cmd.Kind = "cmd";
+                cmd.Name = "сборка";
+                cmd.Value = "build.bat --release";
+                group.Children.Add(cmd);
+                ExplorerBookmark folder = new ExplorerBookmark();
+                folder.Kind = "folder";
+                folder.Name = "Загрузки";
+                folder.Value = @"C:\Users\me\Downloads";
+                mine.Add(group);
+                mine.Add(folder);
+
+                BookmarksStore.Save(bmPath, mine);
+                Check("Bookmarks: Save writes file", File.Exists(bmPath), bmPath);
+
+                List<ExplorerBookmark> back = BookmarksStore.Load(bmPath);
+                Check("Bookmarks: load returns entries", back != null && back.Count >= 2,
+                    "count=" + (back == null ? -1 : back.Count));
+                if (back != null && back.Count >= 2)
+                {
+                    CheckEq("Bookmarks: first entry name", "Мои команды", back[0].Name);
+                    CheckEq("Bookmarks: first entry kind", "group", back[0].Kind);
+                    Check("Bookmarks: child count preserved",
+                        back[0].Children != null && back[0].Children.Count == 1,
+                        "count=" + (back[0].Children == null ? -1 : back[0].Children.Count));
+                    if (back[0].Children != null && back[0].Children.Count == 1)
+                    {
+                        CheckEq("Bookmarks: child command preserved", "build.bat --release",
+                            back[0].Children[0].Value);
+                        CheckEq("Bookmarks: child kind", "cmd", back[0].Children[0].Kind);
+                    }
+                    CheckEq("Bookmarks: folder entry preserved", @"C:\Users\me\Downloads",
+                        back[1].Value);
+                    // Load() merges the seeded default groups; mine stay first.
+                    Check("Bookmarks: default groups merged in", back.Count > 2,
+                        "count=" + back.Count);
+                }
+                else
+                {
+                    Check("Bookmarks: round trip details skipped", false,
+                        "count=" + (back == null ? -1 : back.Count));
+                }
+
+                // Missing file: seeded defaults are returned and written to disk.
+                string freshPath = Path.Combine(tempDir, "fresh_bookmarks.xml");
+                List<ExplorerBookmark> fresh = BookmarksStore.Load(freshPath);
+                Check("Bookmarks: missing file seeds defaults",
+                    fresh != null && fresh.Count == 3, "count=" + (fresh == null ? -1 : fresh.Count));
+                Check("Bookmarks: seeded file created", File.Exists(freshPath), freshPath);
+                if (fresh != null && fresh.Count == 3)
+                {
+                    CheckEq("Bookmarks: first default group", "Docker", fresh[0].Name);
+                    CheckEq("Bookmarks: second default group", "CMD", fresh[1].Name);
+                    CheckEq("Bookmarks: third default group", "PowerShell", fresh[2].Name);
+                }
+
+                // MergeDefaults: empty list gets the groups; a second call does
+                // not duplicate anything.
+                var empty = new List<ExplorerBookmark>();
+                BookmarksStore.MergeDefaults(empty);
+                int afterFirst = empty.Count;
+                BookmarksStore.MergeDefaults(empty);
+                Check("Bookmarks: MergeDefaults fills empty list", afterFirst == 3,
+                    "count=" + afterFirst);
+                Check("Bookmarks: MergeDefaults idempotent", empty.Count == afterFirst,
+                    FirstSecond(afterFirst, empty.Count));
+
+                // Existing group with the same name (case-insensitive) gets only
+                // the missing commands appended, not a second group.
+                var partial = new List<ExplorerBookmark>();
+                ExplorerBookmark existing = new ExplorerBookmark();
+                existing.Kind = "group";
+                existing.Name = "docker"; // different case
+                ExplorerBookmark keep = new ExplorerBookmark();
+                keep.Kind = "cmd";
+                keep.Name = "my own";
+                keep.Value = "my-own-cmd";
+                existing.Children.Add(keep);
+                partial.Add(existing);
+                BookmarksStore.MergeDefaults(partial);
+                // The user group stays first; only the missing default groups
+                // (CMD, PowerShell) are appended after it.
+                Check("Bookmarks: MergeDefaults keeps user command",
+                    partial.Count == 3 && partial[0].Name == "docker" &&
+                    partial[0].Children != null && partial[0].Children.Count >= 1 &&
+                    partial[0].Children[0].Value == "my-own-cmd",
+                    "groups=" + partial.Count);
+                int dockerChildren = partial[0].Children.Count;
+                BookmarksStore.MergeDefaults(partial);
+                Check("Bookmarks: MergeDefaults does not duplicate commands",
+                    partial[0].Children.Count == dockerChildren,
+                    FirstSecond(dockerChildren, partial[0].Children.Count));
+
+                // Null list is a no-op, not a crash.
+                bool threw = false;
+                try { BookmarksStore.MergeDefaults(null); }
+                catch { threw = true; }
+                Check("Bookmarks: MergeDefaults null safe", !threw, "");
+
+                // Corrupt XML: empty list back, damaged file set aside by DataGuard.
+                string badBm = Path.Combine(tempDir, "bad_bookmarks.xml");
+                File.WriteAllText(badBm, "<not-xml", Encoding.UTF8);
+                List<ExplorerBookmark> fromBad = null;
+                threw = false;
+                try { fromBad = BookmarksStore.Load(badBm); }
+                catch { threw = true; }
+                Check("Bookmarks: corrupt xml no throw", !threw, "");
+                Check("Bookmarks: corrupt xml gives empty list",
+                    fromBad != null && fromBad.Count == 0,
+                    "count=" + (fromBad == null ? -1 : fromBad.Count));
+                Check("Bookmarks: corrupt file moved aside", !File.Exists(badBm), badBm);
+                Check("Bookmarks: one damaged copy kept",
+                    Directory.GetFiles(tempDir, "bad_bookmarks.xml.broken-*").Length == 1, "");
+
+                // Empty file: same recovery path.
+                string emptyBm = Path.Combine(tempDir, "empty_bookmarks.xml");
+                File.WriteAllText(emptyBm, "", Encoding.UTF8);
+                List<ExplorerBookmark> fromEmpty = null;
+                threw = false;
+                try { fromEmpty = BookmarksStore.Load(emptyBm); }
+                catch { threw = true; }
+                Check("Bookmarks: empty xml no throw", !threw, "");
+                Check("Bookmarks: empty xml gives empty list",
+                    fromEmpty != null && fromEmpty.Count == 0,
+                    "count=" + (fromEmpty == null ? -1 : fromEmpty.Count));
+                Check("Bookmarks: empty file moved aside", !File.Exists(emptyBm), emptyBm);
+
+                // ---------- file type patterns ----------
+                List<string> parts = FileTypes.SplitPatterns(".jpg / .jpeg ; .png,.gif");
+                Check("FileTypes: SplitPatterns splits all separators",
+                    parts.Count == 4 && parts[0] == ".jpg" && parts[3] == ".gif",
+                    "count=" + parts.Count);
+                CheckEq("FileTypes: SplitPatterns trims", "txt",
+                    FileTypes.SplitPatterns("  txt  ")[0]);
+                Check("FileTypes: SplitPatterns empty input",
+                    FileTypes.SplitPatterns(null).Count == 0 &&
+                    FileTypes.SplitPatterns("").Count == 0, "");
+                Check("FileTypes: SplitPatterns skips empty segments",
+                    FileTypes.SplitPatterns("a//b").Count == 2, "");
+
+                CheckEq("FileTypes: Normalize adds dot", ".txt",
+                    FileTypes.NormalizePatternPart("txt"));
+                CheckEq("FileTypes: Normalize lowercases", ".txt",
+                    FileTypes.NormalizePatternPart(".TXT"));
+                CheckEq("FileTypes: star-dot ext becomes plain ext", ".log",
+                    FileTypes.NormalizePatternPart("*.log"));
+                CheckEq("FileTypes: name mask kept", "readme.*",
+                    FileTypes.NormalizePatternPart("readme.*"));
+                CheckEq("FileTypes: complex mask kept", "report-*.xlsx",
+                    FileTypes.NormalizePatternPart("report-*.xlsx"));
+                CheckEq("FileTypes: Normalize rejects dot", "null",
+                    FileTypes.NormalizePatternPart(".") == null ? "null" : "value");
+                CheckEq("FileTypes: Normalize rejects empty", "null",
+                    FileTypes.NormalizePatternPart("") == null ? "null" : "value");
+                CheckEq("FileTypes: Normalize rejects path", "null",
+                    FileTypes.NormalizePatternPart(@"C:\x") == null ? "null" : "value");
+                CheckEq("FileTypes: Normalize rejects drive colon", "null",
+                    FileTypes.NormalizePatternPart("a:b") == null ? "null" : "value");
+
+                CheckEq("FileTypes: NormalizeText joins", ".png / .gif",
+                    FileTypes.NormalizePatternText(" .png / .gif "));
+                CheckEq("FileTypes: NormalizeText dedupes", ".jpg",
+                    FileTypes.NormalizePatternText(".JPG / .jpg"));
+                CheckEq("FileTypes: NormalizeText one bad part kills it", "null",
+                    FileTypes.NormalizePatternText(".txt; C:\\x") == null ? "null" : "value");
+                CheckEq("FileTypes: NormalizeText empty", "null",
+                    FileTypes.NormalizePatternText("  ") == null ? "null" : "value");
+
+                // ---------- rules: ReplaceAll + GetRuleForPath ----------
+                var rules = new List<FileTypeRule>();
+                FileTypeRule maskRule = new FileTypeRule();
+                maskRule.Extension = "readme.*";
+                maskRule.IconPath = "mask.ico";
+                FileTypeRule extRule = new FileTypeRule();
+                extRule.Extension = ".log";
+                extRule.IconPath = "log.ico";
+                FileTypeRule jpgRule = new FileTypeRule();
+                jpgRule.Extension = ".jpg / .jpeg";
+                jpgRule.IconPath = "img.ico";
+                FileTypeRule rawRule = new FileTypeRule();
+                rawRule.Extension = "txt"; // unnormalized on input
+                rawRule.IconPath = "txt.ico";
+                rules.Add(maskRule);
+                rules.Add(extRule);
+                rules.Add(jpgRule);
+                rules.Add(rawRule);
+                FileTypes.ReplaceAll(rules);
+
+                CheckEq("FileTypes: ReplaceAll normalizes input", ".txt",
+                    FileTypes.CloneRules()[3].Extension);
+                Check("FileTypes: no rule for unknown path",
+                    FileTypes.GetRuleForPath(@"C:\temp\file.unknown") == null, "");
+                Check("FileTypes: null path safe",
+                    FileTypes.GetRuleForPath(null) == null, "");
+                CheckEq("FileTypes: extension rule matches", "log.ico",
+                    RuleIcon(FileTypes.GetRuleForPath(@"C:\logs\app.log")));
+                CheckEq("FileTypes: extension match is case-insensitive", "log.ico",
+                    RuleIcon(FileTypes.GetRuleForPath(@"C:\logs\APP.LOG")));
+                CheckEq("FileTypes: grouped patterns both match", "img.ico",
+                    RuleIcon(FileTypes.GetRuleForPath(@"C:\pic\photo.jpeg")));
+                CheckEq("FileTypes: mask beats extension", "mask.ico",
+                    RuleIcon(FileTypes.GetRuleForPath(@"C:\doc\readme.log")));
+                Check("FileTypes: mask does not match other names",
+                    FileTypes.GetRuleForPath(@"C:\doc\manual.txt") != null &&
+                    RuleIcon(FileTypes.GetRuleForPath(@"C:\doc\manual.txt")) == "txt.ico", "");
+                Check("FileTypes: .lnk has no rule here",
+                    FileTypes.GetRuleForPath(@"C:\desk\app.lnk") == null, "");
+                CheckEq("FileTypes: GetIconForPath helper", "img.ico",
+                    FileTypes.GetIconForPath(@"C:\pic\a.png") == null ?
+                        RuleIcon(FileTypes.GetRuleForPath(@"C:\pic\a.jpg")) : "unexpected");
+                Check("FileTypes: GetIconForPath null without rule",
+                    FileTypes.GetIconForPath(@"C:\pic\a.xyz") == null, "");
+
+                // CloneRules returns an independent copy.
+                List<FileTypeRule> clone = FileTypes.CloneRules();
+                Check("FileTypes: CloneRules count", clone.Count == 4, "count=" + clone.Count);
+                clone[0].IconPath = "changed.ico";
+                CheckEq("FileTypes: CloneRules is deep", "mask.ico",
+                    FileTypes.CloneRules()[0].IconPath);
+
+                // ReplaceAll(null) clears the rules; empty input rule is dropped.
+                FileTypes.ReplaceAll(null);
+                Check("FileTypes: ReplaceAll null clears",
+                    FileTypes.CloneRules().Count == 0 &&
+                    FileTypes.GetRuleForPath(@"C:\a.log") == null, "");
+                var dropped = new List<FileTypeRule>();
+                FileTypeRule badRule = new FileTypeRule();
+                badRule.Extension = "";
+                dropped.Add(badRule);
+                FileTypes.ReplaceAll(dropped);
+                Check("FileTypes: unusable rule dropped",
+                    FileTypes.CloneRules().Count == 0, "");
+
+                // ---------- export / import ----------
+                var exportList = new List<FileTypeRule>();
+                FileTypeRule e1 = new FileTypeRule();
+                e1.Extension = ".md / .markdown";
+                e1.IconPath = "md.ico";
+                e1.OpenWith = "notepad.exe";
+                e1.OpenArgs = "\"%1\"";
+                exportList.Add(e1);
+                string expPath = Path.Combine(tempDir, "filetypes_export.xml");
+                FileTypes.ExportTo(expPath, exportList);
+                Check("FileTypes: ExportTo writes file", File.Exists(expPath), expPath);
+
+                List<FileTypeRule> imported = FileTypes.ImportFrom(expPath);
+                Check("FileTypes: ImportFrom round trip",
+                    imported != null && imported.Count == 1,
+                    "count=" + (imported == null ? -1 : imported.Count));
+                if (imported != null && imported.Count == 1)
+                {
+                    CheckEq("FileTypes: imported pattern", ".md / .markdown",
+                        imported[0].Extension);
+                    CheckEq("FileTypes: imported icon", "md.ico", imported[0].IconPath);
+                    CheckEq("FileTypes: imported open-with", "notepad.exe",
+                        imported[0].OpenWith);
+                    CheckEq("FileTypes: imported args", "\"%1\"", imported[0].OpenArgs);
+                }
+                else
+                {
+                    Check("FileTypes: import details skipped", false,
+                        "count=" + (imported == null ? -1 : imported.Count));
+                }
+
+                Check("FileTypes: ImportFrom missing file", FileTypes.ImportFrom(
+                    Path.Combine(tempDir, "no_such_filetypes.xml")) == null, "");
+                string badExp = Path.Combine(tempDir, "bad_filetypes.xml");
+                File.WriteAllText(badExp, "garbage", Encoding.UTF8);
+                Check("FileTypes: ImportFrom corrupt file",
+                    FileTypes.ImportFrom(badExp) == null, "");
+
+                // Save/Load of the live rule set into tempDir.
+                string livePath = Path.Combine(tempDir, "filetypes.xml");
+                var live = new List<FileTypeRule>();
+                FileTypeRule liveRule = new FileTypeRule();
+                liveRule.Extension = ".ini";
+                liveRule.IconPath = "ini.ico";
+                live.Add(liveRule);
+                FileTypes.ReplaceAll(live);
+                FileTypes.Save(livePath);
+                Check("FileTypes: Save writes file", File.Exists(livePath), livePath);
+                FileTypes.ReplaceAll(null);
+                Check("FileTypes: cleared before reload",
+                    FileTypes.CloneRules().Count == 0, "");
+                FileTypes.Load(livePath);
+                CheckEq("FileTypes: Load restores rules", "ini.ico",
+                    RuleIcon(FileTypes.GetRuleForPath(@"C:\cfg\app.ini")));
+                FileTypes.Load(Path.Combine(tempDir, "no_such_filetypes.xml"));
+                Check("FileTypes: Load missing file keeps current rules",
+                    FileTypes.CloneRules().Count == 1, "");
+            }
+            finally
+            {
+                FileTypes.ReplaceAll(savedRules);
+            }
+        }
+
+        private static string RuleIcon(FileTypeRule rule)
+        {
+            return rule == null ? "<null>" : rule.IconPath;
+        }
+
+        private static string FirstSecond(int a, int b)
+        {
+            return "first=" + a + " second=" + b;
         }
 
         private static void TestMiniExplorerHelpers()
