@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 namespace WinPanel
 {
-    public class SettingsForm : Form
+    public class SettingsForm : Form, IMessageFilter
     {
         private Settings settings;
         private string settingsPath;
@@ -75,6 +75,7 @@ namespace WinPanel
     {
         var lbl = new Label { Text = Loc.S(en, ru), Left = 20, Top = y, Width = 480, ForeColor = textColor, Font = new Font(this.Font, FontStyle.Bold), UseMnemonic = false };
         scrollPanel.Controls.Add(lbl);
+        sectionLabels.Add(lbl);
         return y + 26;
     }
         private ComboBox cmbLang, cmbSearchPair;
@@ -140,6 +141,11 @@ namespace WinPanel
         private Panel scrollPanel;
         private Panel bottomBar;
         private ToolTip tips = new ToolTip();
+        private System.Collections.Generic.Dictionary<Control, string> tipMap = new System.Collections.Generic.Dictionary<Control, string>();
+        private System.Collections.Generic.HashSet<Control> sectionLabels = new System.Collections.Generic.HashSet<Control>();
+        private Button btnCopyAll;
+        private System.Windows.Forms.Timer copyFeedbackTimer;
+        private bool wheelFilterInstalled;
 
         // Set when the user picked a backup zip in "Restore archive"; MainForm
         // unpacks it right after the dialog closes and reloads everything.
@@ -174,20 +180,57 @@ namespace WinPanel
             }
         }
 
-        // A borderless dialog with a rounded region and ~a hundred child
-        // controls flickered through every resize: the unbuffered children
-        // repainted over the freshly erased background on every WM_SIZE step
-        // of a drag. WS_EX_COMPOSITED paints the whole window tree bottom-up
-        // into one buffer, so a resize shows the finished frame instead of
-        // the repaint wave.
-        protected override CreateParams CreateParams
+        // Note: WS_EX_COMPOSITED is intentionally NOT set on SettingsForm.
+        // With ~100 child controls inside an AutoScroll Panel, WS_EX_COMPOSITED
+        // conflicts with ScrollWindowEx and causes unnatural smeared/ghosted
+        // text rendering and ClearType artifacts during scrolling. Native GDI
+        // scrolling keeps text crisp and responsive.
+
+        // Intercept mouse wheel over ComboBox / NumericUpDown / TrackBar inside
+        // scrollPanel so scrolling the settings page never accidentally changes
+        // a setting. Open ComboBox dropdowns keep normal wheel scrolling.
+        public bool PreFilterMessage(ref Message m)
         {
-            get
+            if (m.Msg != 0x020A) return false; // WM_MOUSEWHEEL
+            if (!this.Visible || !this.Enabled || this.IsDisposed || scrollPanel == null || scrollPanel.IsDisposed) return false;
+            Control target = Control.FromHandle(m.HWnd);
+            if (target == null) return false;
+
+            bool insideScroll = false;
+            bool insidePicker = false;
+            Control cur = target;
+            while (cur != null)
             {
-                var cp = base.CreateParams;
-                cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
-                return cp;
+                if (ReferenceEquals(cur, scrollPanel))
+                {
+                    insideScroll = true;
+                    break;
+                }
+                var cb = cur as ComboBox;
+                if (cb != null)
+                {
+                    if (cb.DroppedDown) return false;
+                    insidePicker = true;
+                }
+                else if (cur is UpDownBase || cur is TrackBar)
+                {
+                    insidePicker = true;
+                }
+                cur = cur.Parent;
             }
+            if (!insideScroll || !insidePicker) return false;
+
+            int delta = unchecked((short)((m.WParam.ToInt64() >> 16) & 0xFFFF));
+            int step = SystemInformation.MouseWheelScrollLines > 0 ? SystemInformation.MouseWheelScrollLines * 18 : 54;
+            int move = (int)Math.Round(delta / 120.0 * step);
+            int curY = -scrollPanel.AutoScrollPosition.Y;
+            int maxY = Math.Max(0, scrollPanel.VerticalScroll.Maximum - scrollPanel.VerticalScroll.LargeChange + 1);
+            int nextY = Math.Max(0, Math.Min(maxY, curY - move));
+            if (nextY != curY)
+            {
+                scrollPanel.AutoScrollPosition = new Point(-scrollPanel.AutoScrollPosition.X, nextY);
+            }
+            return true;
         }
 
         public SettingsForm(Settings settings, string settingsPath, Rectangle liveWindowRect,
@@ -220,6 +263,24 @@ namespace WinPanel
             this.BackColor = bgColor; // labels/checkboxes inherit it: no white-on-white text
             this.Font = new Font("Segoe UI", 9f);
             this.DoubleBuffered = true;
+
+            tips.AutoPopDelay = 20000;
+            tips.InitialDelay = 350;
+            tips.ReshowDelay = 120;
+            tips.ShowAlways = true;
+
+            Application.AddMessageFilter(this);
+            wheelFilterInstalled = true;
+            this.FormClosed += (s, e) =>
+            {
+                if (wheelFilterInstalled)
+                {
+                    wheelFilterInstalled = false;
+                    try { Application.RemoveMessageFilter(this); } catch { }
+                }
+                try { if (copyFeedbackTimer != null) { copyFeedbackTimer.Stop(); copyFeedbackTimer.Dispose(); copyFeedbackTimer = null; } } catch { }
+                try { if (tips != null) { tips.Dispose(); } } catch { }
+            };
 
             this.Region = System.Drawing.Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
 
@@ -420,8 +481,7 @@ namespace WinPanel
             numFolderExit = new NumericUpDown { Left = 352, Top = y - 2, Width = 54, Maximum = 600, Minimum = 0, Value = Math.Max(0, Math.Min(600, settings.FolderAutoExitSeconds)), BackColor = panelColor, ForeColor = textColor, BorderStyle = BorderStyle.FixedSingle };
             var lblExit = new Label { Text = Loc.S("sec idle", "сек простоя"), Left = 412, Top = y, Width = 120 };
             Tip(cmbFolders, "Where virtual folder groups on the Tilettes panel open their contents", "Где открывать содержимое папок-групп на панели Плиточек");
-            var exitTip = new ToolTip();
-            exitTip.SetToolTip(numFolderExit, Loc.S("Return from a folder after this many seconds without activity (0 = off)", "Выходить из папки после стольких секунд без активности (0 = выкл)"));
+            Tip(numFolderExit, "Return from a folder after this many seconds without activity (0 = off)", "Выходить из папки после стольких секунд без активности (0 = выкл)");
             y += 30;
 
             // 2) File manager for opening disk folders on left-click / "Open containing folder".
@@ -707,9 +767,8 @@ namespace WinPanel
                 Checked = settings.HotkeyWin,
                 ForeColor = textColor
             };
-            var winKeyTip = new ToolTip();
-            winKeyTip.SetToolTip(chkWinKey, Loc.S("Pressing the Win key opens the panel instead of the Start menu",
-                "Клавиша Win открывает панель вместо меню Пуск"));
+            Tip(chkWinKey, "Pressing the Win key opens the panel instead of the Start menu",
+                "Клавиша Win открывает панель вместо меню Пуск");
             scrollPanel.Controls.Add(chkWinKey);
             y += 30;
             // The Start button CLICK capture is a separate setting: some users
@@ -723,9 +782,8 @@ namespace WinPanel
                 Checked = settings.HotkeyStartClick,
                 ForeColor = textColor
             };
-            var winClickTip = new ToolTip();
-            winClickTip.SetToolTip(chkWinClick, Loc.S("A left click on the Start button (screen corner) opens the panel instead of the Start menu",
-                "Левый клик по кнопке Пуск в углу экрана открывает панель вместо меню Пуск"));
+            Tip(chkWinClick, "A left click on the Start button (screen corner) opens the panel instead of the Start menu",
+                "Левый клик по кнопке Пуск в углу экрана открывает панель вместо меню Пуск");
             scrollPanel.Controls.Add(chkWinClick);
             y += 30;
             // Moving the panel to the current virtual desktop is opt-in: on
@@ -1088,9 +1146,8 @@ namespace WinPanel
             numBackupDays = new NumericUpDown { Left = 235, Top = y - 2, Width = 50, Maximum = 365, Minimum = 0, Value = Math.Max(0, Math.Min(365, settings.BackupDays)), BackColor = panelColor, ForeColor = textColor, BorderStyle = BorderStyle.FixedSingle };
             var lblSyncHours = new Label { Text = Loc.S("Sync Start Menu every N h (0 = off):", "Синхр. Пуска раз в N ч (0 = выкл):"), Left = 300, Top = y, Width = 190 };
             numSyncHours = new NumericUpDown { Left = 492, Top = y - 2, Width = 50, Maximum = 8760, Minimum = 0, Value = Math.Max(0, Math.Min(8760, settings.StartMenuSyncHours)), BackColor = panelColor, ForeColor = textColor, BorderStyle = BorderStyle.FixedSingle };
-            var backupTip = new ToolTip();
-            backupTip.SetToolTip(numBackupDays, Loc.S("Full backup (settings + shortcuts + bookmarks) into autoBackup\\; runs 3 minutes after launch when due",
-                "Полный бэкап (настройки + ярлыки + закладки) в autoBackup\\; делается через 3 минуты после запуска, когда подошёл срок"));
+            Tip(numBackupDays, "Full backup (settings + shortcuts + bookmarks) into autoBackup\\; runs 3 minutes after launch when due",
+                "Полный бэкап (настройки + ярлыки + закладки) в autoBackup\\; делается через 3 минуты после запуска, когда подошёл срок");
             Tip(numSyncHours, "Rebuild the mirrored Start Menu tab every N hours (0 = off)", "Перестраивать зеркальную вкладку Пуск раз в N часов (0 = выкл)");
             y += 30;
 
@@ -1173,9 +1230,8 @@ namespace WinPanel
             btnRestore = new Button { Text = Loc.S("Restore archive...", "Восстановить из архива..."), Left = 220, Top = y, Width = 190, FlatStyle = FlatStyle.Flat, BackColor = panelColor, ForeColor = textColor };
             btnRestore.FlatAppearance.BorderSize = 0;
             btnRestore.Click += BtnRestore_Click;
-            var restoreTip = new ToolTip();
-            restoreTip.SetToolTip(btnRestore, Loc.S("Expects a .zip created by \"Backup now\" / scheduled backup; files are unpacked into the working folder, Tilettes.exe is not replaced",
-                "Ожидается .zip, созданный «Бэкапом сейчас» или по расписанию; файлы распаковываются в рабочую папку, Tilettes.exe не заменяется"));
+            Tip(btnRestore, "Expects a .zip created by \"Backup now\" / scheduled backup; files are unpacked into the working folder, Tilettes.exe is not replaced",
+                "Ожидается .zip, созданный «Бэкапом сейчас» или по расписанию; файлы распаковываются в рабочую папку, Tilettes.exe не заменяется");
 
             y += 44;
 
@@ -1226,6 +1282,25 @@ namespace WinPanel
             Tip(btnWelcome, "Replay the first-start window: thanks, beta note, language and update-check questions, example tiles",
                 "Повторить окно первого запуска: приветствие, о бете, язык и вопрос об обновлениях, примеры плиток");
             scrollPanel.Controls.Add(btnWelcome);
+
+            btnCopyAll = new Button
+            {
+                Text = Loc.S("Copy all settings", "Скопировать всё"),
+                Left = 388,
+                Top = y - 3,
+                Width = 166,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = panelColor,
+                ForeColor = textColor,
+                Cursor = Cursors.Hand
+            };
+            btnCopyAll.FlatAppearance.BorderSize = 0;
+            btnCopyAll.FlatAppearance.MouseOverBackColor = hoverColor;
+            btnCopyAll.Click += BtnCopyAll_Click;
+            Tip(btnCopyAll,
+                "Copy all settings sections, options, current values, and tooltips to the clipboard (you can feed this to an LLM to find the right setting)",
+                "Скопировать все разделы настроек, пункты, текущие значения и подсказки в буфер обмена (можно скормить LLM для поиска нужной настройки)");
+            scrollPanel.Controls.Add(btnCopyAll);
             y += 32;
 
             // Save/Cancel live on the fixed bottom bar (outside the scroll), so
@@ -1317,10 +1392,183 @@ namespace WinPanel
             UpdateLiveLabel();
         }
 
-        // One-line tooltip helper: EN/RU through Loc.
+        // Tooltip helper: EN/RU through Loc, wrapped cleanly to avoid WinForms
+        // single-line truncation on long text / Cyrillic / high-DPI displays.
         private void Tip(Control c, string en, string ru)
         {
-            tips.SetToolTip(c, Loc.S(en, ru));
+            string raw = Loc.S(en, ru);
+            if (c == null || string.IsNullOrEmpty(raw)) return;
+            tipMap[c] = raw;
+            tips.SetToolTip(c, WrapTooltip(raw, 64));
+        }
+
+        private static string WrapTooltip(string text, int maxLine)
+        {
+            if (string.IsNullOrEmpty(text) || text.Length <= maxLine) return text;
+            var sb = new System.Text.StringBuilder(text.Length + 16);
+            string[] paragraphs = text.Replace("\r\n", "\n").Split('\n');
+            for (int p = 0; p < paragraphs.Length; p++)
+            {
+                if (p > 0) sb.Append('\n');
+                string line = paragraphs[p];
+                if (line.Length <= maxLine) { sb.Append(line); continue; }
+                string[] words = line.Split(' ');
+                int curLen = 0;
+                for (int w = 0; w < words.Length; w++)
+                {
+                    string word = words[w];
+                    if (curLen == 0)
+                    {
+                        sb.Append(word);
+                        curLen = word.Length;
+                    }
+                    else if (curLen + 1 + word.Length <= maxLine)
+                    {
+                        sb.Append(' ').Append(word);
+                        curLen += 1 + word.Length;
+                    }
+                    else
+                    {
+                        sb.Append('\n').Append(word);
+                        curLen = word.Length;
+                    }
+                }
+            }
+            return sb.ToString();
+        }
+
+        private void BtnCopyAll_Click(object sender, EventArgs e)
+        {
+            string dump = BuildSettingsDump();
+            try
+            {
+                Clipboard.SetText(dump);
+            }
+            catch (Exception ex)
+            {
+                ConfirmDialog.ShowInfo(this, Loc.S("Failed to copy to clipboard: ", "Не удалось скопировать в буфер обмена: ") + ex.Message);
+                return;
+            }
+            if (btnCopyAll == null) return;
+            string origText = Loc.S("Copy all settings", "Скопировать всё");
+            btnCopyAll.Text = Loc.S("Copied!", "Скопировано!");
+            if (copyFeedbackTimer == null)
+            {
+                copyFeedbackTimer = new System.Windows.Forms.Timer { Interval = 1800 };
+                copyFeedbackTimer.Tick += (s2, e2) =>
+                {
+                    copyFeedbackTimer.Stop();
+                    if (btnCopyAll != null && !btnCopyAll.IsDisposed)
+                        btnCopyAll.Text = origText;
+                };
+            }
+            copyFeedbackTimer.Stop();
+            copyFeedbackTimer.Start();
+        }
+
+        private string BuildSettingsDump()
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("# Tilettes Settings (v" + AppInfo.AppVersion + ")");
+            sb.AppendLine("Language: " + Loc.Lang);
+
+            var controls = new System.Collections.Generic.List<Control>();
+            foreach (Control c in scrollPanel.Controls)
+            {
+                if (c != null) controls.Add(c);
+            }
+            controls.Sort((a, b) =>
+            {
+                int dy = a.Top.CompareTo(b.Top);
+                if (dy != 0) return dy;
+                return a.Left.CompareTo(b.Left);
+            });
+
+            int i = 0;
+            while (i < controls.Count)
+            {
+                Control first = controls[i];
+                int rowTop = first.Top;
+                var row = new System.Collections.Generic.List<Control>();
+                while (i < controls.Count && Math.Abs(controls[i].Top - rowTop) <= 8)
+                {
+                    row.Add(controls[i]);
+                    i++;
+                }
+                row.Sort((a, b) => a.Left.CompareTo(b.Left));
+
+                if (row.Count == 1 && sectionLabels.Contains(row[0]))
+                {
+                    sb.AppendLine();
+                    sb.AppendLine("## " + row[0].Text);
+                    continue;
+                }
+
+                var parts = new System.Collections.Generic.List<string>();
+                var rowTips = new System.Collections.Generic.List<string>();
+                for (int r = 0; r < row.Count; r++)
+                {
+                    Control c = row[r];
+                    if (sectionLabels.Contains(c))
+                    {
+                        sb.AppendLine();
+                        sb.AppendLine("## " + c.Text);
+                        continue;
+                    }
+                    string tip;
+                    if (tipMap.TryGetValue(c, out tip) && !string.IsNullOrEmpty(tip) && !rowTips.Contains(tip))
+                        rowTips.Add(tip);
+
+                    var chk = c as CheckBox;
+                    if (chk != null)
+                    {
+                        parts.Add((chk.Checked ? "[x] " : "[ ] ") + chk.Text);
+                        continue;
+                    }
+                    var cmb = c as ComboBox;
+                    if (cmb != null)
+                    {
+                        string val = cmb.SelectedItem != null ? cmb.SelectedItem.ToString() : cmb.Text;
+                        parts.Add("[" + (val ?? "") + "]");
+                        continue;
+                    }
+                    var num = c as NumericUpDown;
+                    if (num != null)
+                    {
+                        parts.Add(num.Value.ToString());
+                        continue;
+                    }
+                    var txt = c as TextBox;
+                    if (txt != null)
+                    {
+                        parts.Add("\"" + (txt.Text ?? "") + "\"");
+                        continue;
+                    }
+                    var btn = c as Button;
+                    if (btn != null)
+                    {
+                        if (btn.Text == "...") continue;
+                        if (btn.Text.Length == 0 && btn.Tag != null) continue;
+                        parts.Add(string.IsNullOrEmpty(btn.Text) ? "[color]" : "[Button: " + btn.Text + "]");
+                        continue;
+                    }
+                    var lbl = c as Label;
+                    if (lbl != null)
+                    {
+                        string t = (lbl.Text ?? "").Trim();
+                        if (t.Length == 0) continue;
+                        parts.Add(t);
+                    }
+                }
+
+                if (parts.Count > 0)
+                {
+                    sb.AppendLine("- " + string.Join(" ", parts.ToArray()));
+                    for (int t = 0; t < rowTips.Count; t++)
+                        sb.AppendLine("  Hint: " + rowTips[t]);
+                }
+            }
+            return sb.ToString();
         }
 
         // ---- Hotkey capture field ----
@@ -1625,7 +1873,12 @@ namespace WinPanel
         protected override void OnResize(EventArgs eventargs)
         {
             base.OnResize(eventargs);
-            try { this.Region = System.Drawing.Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15)); }
+            try
+            {
+                var old = this.Region;
+                this.Region = System.Drawing.Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
+                if (old != null) old.Dispose();
+            }
             catch { }
         }
 
@@ -1633,6 +1886,7 @@ namespace WinPanel
         // against the main window behind it.
         protected override void OnPaintBackground(PaintEventArgs e)
         {
+            if (this.ClientRectangle.Width <= 0 || this.ClientRectangle.Height <= 0) return;
             using (var brush = new LinearGradientBrush(this.ClientRectangle, bgColor, ControlPaint.Dark(bgColor, 0.08f), LinearGradientMode.Vertical))
             {
                 e.Graphics.FillRectangle(brush, this.ClientRectangle);
