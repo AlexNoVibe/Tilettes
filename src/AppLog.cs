@@ -13,11 +13,13 @@ namespace WinPanel
         private static readonly object Gate = new object();
         private static string path;
         private static bool tried;
+        internal static string OverridePath { get; set; }
 
         public static string FilePath
         {
             get
             {
+                if (!string.IsNullOrEmpty(OverridePath)) return OverridePath;
                 if (!tried)
                 {
                     tried = true;

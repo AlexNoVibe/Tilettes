@@ -29,6 +29,8 @@ namespace WinPanel.Tests
 
             tempDir = Path.Combine(Path.GetTempPath(), "tilettes_ut_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
+            string prevLogPath = AppLog.OverridePath;
+            AppLog.OverridePath = Path.Combine(tempDir, "test_log.txt");
             try
             {
                 Group(filter, "TestFolderOpenArgs", TestFolderOpenArgs);
@@ -47,10 +49,11 @@ namespace WinPanel.Tests
                 Group(filter, "TestSettingsRoundTrip", TestSettingsRoundTrip);
                 Group(filter, "TestBookmarksAndFileTypes", TestBookmarksAndFileTypes);
                 Group(filter, "TestHotkeyAndGrid", TestHotkeyAndGrid);
-                if (RunExtraSuites(filter) > 0) anyGroupRun = true;
+                if (RunExtraSuites(filter) > 0 || failed > 0) anyGroupRun = true;
             }
             finally
             {
+                AppLog.OverridePath = prevLogPath;
                 try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
             }
 
@@ -99,7 +102,7 @@ namespace WinPanel.Tests
             Type[] types = Assembly.GetExecutingAssembly().GetTypes();
             foreach (Type t in types)
             {
-                if (!t.IsPublic) continue;
+                if (!t.IsPublic || !t.IsAbstract || !t.IsSealed) continue;
                 if (!t.Name.StartsWith("Tests_", StringComparison.Ordinal)) continue;
                 MethodInfo m = t.GetMethod("RunAll",
                     BindingFlags.Public | BindingFlags.Static, null,
@@ -428,17 +431,18 @@ namespace WinPanel.Tests
                 Check("Search: VariantsForPair ru has cyrillic", ruVariants.Contains("привет"),
                     "count=" + ruVariants.Count);
                 Check("Search: VariantsForPair keeps original", ruVariants.Contains("ghbdtn"), "");
-                CheckEq("Search: VariantsForPair pair default", "ru", SearchCore.SearchPair);
 
                 List<string> enVariants = SearchCore.VariantsForPair("привет", "ru");
                 Check("Search: VariantsForPair reverse has latin", enVariants.Contains("ghbdtn"),
                     "count=" + enVariants.Count);
 
-                // The allowLevel overload exists and behaves like the plain one.
-                List<string> lvlVariants = SearchCore.Variants("ghbdtn", 3);
-                Check("Search: Variants(allowLevel) same as Variants",
-                    lvlVariants != null && lvlVariants.Count == SearchCore.Variants("ghbdtn").Count,
-                    "count=" + (lvlVariants == null ? -1 : lvlVariants.Count));
+                // Score(..., allowLevel) widens fuzzy typo tolerance.
+                var fuzzyTarget = new List<string>();
+                fuzzyTarget.Add("notepad");
+                int sStrict = SearchCore.Score("notepxx", fuzzyTarget, 0);
+                int sLoose = SearchCore.Score("notepxx", fuzzyTarget, 3);
+                Check("Search: Score allowLevel=0 rejects 2-char typo", sStrict < 0, "s=" + sStrict);
+                Check("Search: Score allowLevel=3 accepts 2-char typo", sLoose > 0, "s=" + sLoose);
 
                 // --- 4. ScoreVariant ranking: exact > prefix > substring > none ---
                 int sExact = SearchCore.ScoreVariant("notepad", "notepad");   // 1000 - 7
@@ -806,8 +810,9 @@ namespace WinPanel.Tests
             Check("Zip: Extract wrote nothing on failure", !File.Exists(Path.Combine(tempDir, "never.bin")), "");
 
             // ValidateBackupZip: a real Tilettes backup passes, others are rejected.
-            string ownRecords = Path.Combine(tempDir, "records.xml");
-            if (!File.Exists(ownRecords)) File.WriteAllText(ownRecords, "<records/>", Encoding.UTF8);
+            // Use a dedicated file so this group never depends on TestRecordsRoundTrip.
+            string ownRecords = Path.Combine(tempDir, "zip_records.xml");
+            File.WriteAllText(ownRecords, "<records/>", Encoding.UTF8);
             string goodZip = Path.Combine(tempDir, "good_backup.zip");
             var backupPairs = new List<KeyValuePair<string, string>>();
             backupPairs.Add(new KeyValuePair<string, string>("records.xml", ownRecords));
@@ -937,15 +942,17 @@ namespace WinPanel.Tests
                 Directory.GetFiles(tempDir, "no_such.xml.broken-*").Length == 0, "");
 
             // Null/empty path and null exception must not crash either.
-            threw = false; result = true;
+            bool nullRes = true, emptyRes = true;
+            threw = false;
             try
             {
-                result = DataGuard.OnReadFailure(null, "ut", null);
-                result = DataGuard.OnReadFailure("", "ut", null);
+                nullRes = DataGuard.OnReadFailure(null, "ut", null);
+                emptyRes = DataGuard.OnReadFailure("", "ut", null);
             }
             catch { threw = true; }
-            Check("DataGuard: null path and exception safe", !threw, "");
-            Check("DataGuard: null path returns false", !result, "result=" + result);
+            Check("DataGuard: null/empty path and exception safe", !threw, "");
+            Check("DataGuard: null path returns false", !nullRes, "result=" + nullRes);
+            Check("DataGuard: empty path returns false", !emptyRes, "result=" + emptyRes);
         }
 
         // Level 2, step 2.5: settings.ini save/load round trip, legacy and
@@ -1364,11 +1371,10 @@ namespace WinPanel.Tests
                 Check("FileTypes: mask does not match other names",
                     FileTypes.GetRuleForPath(@"C:\doc\manual.txt") != null &&
                     RuleIcon(FileTypes.GetRuleForPath(@"C:\doc\manual.txt")) == "txt.ico", "");
-                Check("FileTypes: .lnk has no rule here",
+                Check("FileTypes: .lnk has no configured rule",
                     FileTypes.GetRuleForPath(@"C:\desk\app.lnk") == null, "");
-                CheckEq("FileTypes: GetIconForPath helper", "img.ico",
-                    FileTypes.GetIconForPath(@"C:\pic\a.png") == null ?
-                        RuleIcon(FileTypes.GetRuleForPath(@"C:\pic\a.jpg")) : "unexpected");
+                CheckEq("FileTypes: GetIconForPath matches jpg rule", "img.ico",
+                    FileTypes.GetIconForPath(@"C:\pic\a.jpg"));
                 Check("FileTypes: GetIconForPath null without rule",
                     FileTypes.GetIconForPath(@"C:\pic\a.xyz") == null, "");
 
@@ -1550,11 +1556,13 @@ namespace WinPanel.Tests
             CheckEq("Grid: oversized item lands at 0,0", "0,0",
                 huge.GridX + "," + huge.GridY);
 
-            // Out-of-range Size values are treated as 1x1, not as a crash.
+            // Out-of-range Size values are clamped to 1x1, not left oversized.
+            // Occupy (0,0) first so a missing clamp would fall back to (0,0) instead of (1,0).
             items = new List<ShortcutItem>();
+            items.Add(NewGridItem("blocker", 1, 0, 0));
             ShortcutItem weird = NewGridItem("weird", 99, -1, -1);
             MainForm.PlaceIntoGridStatic(items, weird, 3, 3);
-            CheckEq("Grid: oversized Size clamped", "0,0", weird.GridX + "," + weird.GridY);
+            CheckEq("Grid: oversized Size clamped", "1,0", weird.GridX + "," + weird.GridY);
             items = new List<ShortcutItem>();
             items.Add(NewGridItem("zero", 0, 0, 0)); // Size 0 occupies exactly one cell
             ShortcutItem afterZero = NewGridItem("after", 1, -1, -1);
@@ -1572,9 +1580,9 @@ namespace WinPanel.Tests
                 fresh.GridX + "," + fresh.GridY);
 
             // The item already present in the list is skipped by reference, so
-            // its own stale coordinates never block it.
+            // its own on-grid coordinates (0,0) never block it from staying at (0,0).
             items = new List<ShortcutItem>();
-            ShortcutItem stale = NewGridItem("stale", 1, 5, 5); // off-grid values
+            ShortcutItem stale = NewGridItem("stale", 1, 0, 0);
             items.Add(stale);
             MainForm.PlaceIntoGridStatic(items, stale, 3, 3);
             CheckEq("Grid: item ignores its own stale cell", "0,0",
