@@ -57,8 +57,12 @@ namespace WinPanel
 
         // Ctrl + right-click on a folder tile runs this command with the folder
         // as the parameter ("%1" = the quoted folder path), e.g. wt -d "%1".
-        // Empty = the feature is off (the regular context menu shows).
+        // Empty = Mini Explorer opens on the folder.
         public string FolderConsole { get; set; }
+
+        // Preset selected in Settings ("mini", "cmd", "powershell", "wt", "custom").
+        // Empty = auto-detect from FolderConsole for backward compatibility.
+        public string FolderConsolePreset { get; set; }
 
         // A left click on the taskbar Start button (screen corner) opens the
         // panel instead of the Start menu. Independent of HotkeyWin (the key).
@@ -211,6 +215,7 @@ namespace WinPanel
             FolderAutoExitSeconds = 15;
             FolderOpenProgram = "";
             FolderConsole = "";
+            FolderConsolePreset = "";
             Language = "ru";
             SearchLangPair = "ru";
             AutoStart = false;
@@ -446,6 +451,8 @@ namespace WinPanel
                 if (fop != null) s.FolderOpenProgram = fop;
                 string fcon = ini.Read("FolderConsole");
                 if (fcon != null) s.FolderConsole = fcon;
+                string fconp = ini.Read("FolderConsolePreset");
+                if (fconp != null) s.FolderConsolePreset = fconp;
                 string lang = ini.Read("Language");
                 if (Loc.IsSupported(lang)) s.Language = lang.ToLowerInvariant();
                 string slp = ini.Read("SearchLangPair");
@@ -610,6 +617,7 @@ namespace WinPanel
                     "FolderAutoExitSeconds=" + FolderAutoExitSeconds,
                     "FolderOpenProgram=" + (FolderOpenProgram ?? ""),
                     "FolderConsole=" + (FolderConsole ?? ""),
+                    "FolderConsolePreset=" + (FolderConsolePreset ?? ""),
                     "Language=" + (string.IsNullOrEmpty(Language) ? "ru" : Language),
                     "SearchLangPair=" + (string.IsNullOrEmpty(SearchLangPair) ? (string.IsNullOrEmpty(Language) ? "ru" : Language) : SearchLangPair),
                     "AutoStart=" + AutoStart,

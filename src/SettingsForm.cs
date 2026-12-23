@@ -50,7 +50,14 @@ namespace WinPanel
         private ComboBox cmbTileOpen, cmbSearchOpen;
         private NumericUpDown numFolderExit;
     private TextBox txtFolderOpenProgram;
-    private TextBox txtFolderConsole;
+    private ComboBox cmbFolderConsole;
+    private TextBox txtFolderConsoleExe;
+    private TextBox txtFolderConsoleArgs;
+    private Button btnPickConsole;
+    private Label lblFolderConsoleExe, lblFolderConsoleArgs, lblFolderConsoleStatus;
+    private System.Windows.Forms.Timer folderConsoleStatusTimer;
+    private bool loadingFolderConsole;
+    private static readonly string[] FolderConsolePresetKeys = new string[] { "mini", "cmd", "powershell", "wt", "custom" };
     private CheckBox chkWinClick;
     private CheckBox chkMoveToDesktop;
 
@@ -438,15 +445,115 @@ namespace WinPanel
             scrollPanel.Controls.Add(btnPickFm);
             y += 30;
 
-            // Ctrl + right-click on a folder tile runs this command; %1 = folder.
+            // Ctrl + right-click on a folder tile: Mini Explorer or a chosen
+            // console preset with customizable executable path and %1 args.
             var lblFolderConsole = new Label { Text = Loc.S("Ctrl+Rt-click console:", "Ctrl+ПКМ консоль:"), Left = 20, Top = y, Width = 130 };
-            txtFolderConsole = new TextBox { Left = 150, Top = y - 2, Width = 380, Text = settings.FolderConsole ?? "", BorderStyle = BorderStyle.FixedSingle, BackColor = panelColor, ForeColor = textColor };
-            Tip(txtFolderConsole,
-                "Ctrl + right-click on a folder tile runs this command. %1 = the folder path, e.g. wt -d \"%1\" (Windows Terminal) or cmd /K cd /d \"%1\". Empty = the mini explorer opens on the folder.",
-                "Ctrl + правый клик по плитке папки выполняет эту команду. %1 — путь к папке, например wt -d \"%1\" (Windows Terminal) или cmd /K cd /d \"%1\". Пусто = открывается мини-проводник по папке.");
+            cmbFolderConsole = new ComboBox { Left = 150, Top = y - 2, Width = 200, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = panelColor, ForeColor = textColor };
+            cmbFolderConsole.Items.Add("Mini Explorer");
+            cmbFolderConsole.Items.Add("CMD");
+            cmbFolderConsole.Items.Add("PowerShell");
+            cmbFolderConsole.Items.Add("Windows Terminal");
+            cmbFolderConsole.Items.Add(Loc.S("Custom console...", "Своя консоль..."));
+            Tip(cmbFolderConsole,
+                "What opens on Ctrl + right-click on a folder tile. External consoles always launch as a standard (non-admin) user.",
+                "Что открывать по Ctrl + ПКМ по плитке папки. Внешние консоли всегда запускаются от обычного пользователя (без прав админа).");
             scrollPanel.Controls.Add(lblFolderConsole);
-            scrollPanel.Controls.Add(txtFolderConsole);
-            y += 30;
+            scrollPanel.Controls.Add(cmbFolderConsole);
+            y += 28;
+
+            lblFolderConsoleExe = new Label { Text = Loc.S("Executable:", "Путь к .exe:"), Left = 20, Top = y, Width = 128, ForeColor = UiPalette.Dim, AutoEllipsis = true };
+            txtFolderConsoleExe = new TextBox { Left = 150, Top = y - 2, Width = 380, BorderStyle = BorderStyle.FixedSingle, BackColor = panelColor, ForeColor = textColor };
+            btnPickConsole = new Button { Text = "...", Left = 536, Top = y - 3, Width = 32, Height = txtFolderConsoleExe.Height + 2, FlatStyle = FlatStyle.Flat, BackColor = panelColor, ForeColor = textColor, Cursor = Cursors.Hand };
+            btnPickConsole.FlatAppearance.BorderSize = 0;
+            btnPickConsole.Click += (s, e) => PickConsoleExecutable();
+            Tip(txtFolderConsoleExe,
+                "Console executable name (found via PATH) or full path. Use \"...\" for a custom or portable installation.",
+                "Имя .exe (ищется в PATH) или полный путь к консоли. Нажмите «...», чтобы указать нестандартный или портативный путь.");
+            scrollPanel.Controls.Add(lblFolderConsoleExe);
+            scrollPanel.Controls.Add(txtFolderConsoleExe);
+            scrollPanel.Controls.Add(btnPickConsole);
+            y += 28;
+
+            lblFolderConsoleArgs = new Label { Text = Loc.S("Folder args:", "Аргументы папки:"), Left = 20, Top = y, Width = 128, ForeColor = UiPalette.Dim, AutoEllipsis = true };
+            txtFolderConsoleArgs = new TextBox { Left = 150, Top = y - 2, Width = 380, BorderStyle = BorderStyle.FixedSingle, BackColor = panelColor, ForeColor = textColor };
+            Tip(txtFolderConsoleArgs,
+                "Arguments passed to the console. %1 = folder path, e.g. /K cd /d \"%1\" (CMD), -NoExit -Command \"Set-Location -LiteralPath '%1'\" (PowerShell), -d \"%1\" (Windows Terminal).",
+                "Аргументы запуска консоли. %1 — путь к папке, например: /K cd /d \"%1\" (CMD), -NoExit -Command \"Set-Location -LiteralPath '%1'\" (PowerShell), -d \"%1\" (Windows Terminal).");
+            scrollPanel.Controls.Add(lblFolderConsoleArgs);
+            scrollPanel.Controls.Add(txtFolderConsoleArgs);
+            y += 24;
+
+            lblFolderConsoleStatus = new Label { Left = 150, Top = y, Width = 418, Height = 18, AutoEllipsis = true, ForeColor = UiPalette.Dim };
+            scrollPanel.Controls.Add(lblFolderConsoleStatus);
+            y += 24;
+
+            // Load current FolderConsole / preset without triggering preset reset.
+            loadingFolderConsole = true;
+            try
+            {
+                string initExe = "", initArgs = "";
+                string savedCmd = settings.FolderConsole ?? "";
+                if (!string.IsNullOrWhiteSpace(savedCmd))
+                    MainForm.SplitCommandTemplate(savedCmd, out initExe, out initArgs);
+                string initPreset = (settings.FolderConsolePreset ?? "").Trim().ToLowerInvariant();
+                if (Array.IndexOf(FolderConsolePresetKeys, initPreset) < 0)
+                    initPreset = string.IsNullOrWhiteSpace(savedCmd) ? "mini" : MainForm.DetectFolderConsolePreset(initExe);
+                int initIdx = Array.IndexOf(FolderConsolePresetKeys, initPreset);
+                if (initIdx < 0) initIdx = 0;
+                cmbFolderConsole.SelectedIndex = initIdx;
+                if (initPreset != "mini")
+                {
+                    if (string.IsNullOrWhiteSpace(initExe) && (initPreset == "cmd" || initPreset == "powershell" || initPreset == "wt"))
+                    {
+                        txtFolderConsoleExe.Text = MainForm.DefaultFolderConsoleExe(initPreset);
+                        txtFolderConsoleArgs.Text = MainForm.DefaultFolderConsoleArgs(initPreset);
+                    }
+                    else
+                    {
+                        txtFolderConsoleExe.Text = initExe ?? "";
+                        txtFolderConsoleArgs.Text = initArgs ?? "";
+                    }
+                }
+            }
+            finally { loadingFolderConsole = false; }
+
+            folderConsoleStatusTimer = new System.Windows.Forms.Timer { Interval = 250 };
+            folderConsoleStatusTimer.Tick += (s, e) =>
+            {
+                folderConsoleStatusTimer.Stop();
+                UpdateFolderConsoleStatus();
+            };
+            this.FormClosed += (s, e) =>
+            {
+                try { if (folderConsoleStatusTimer != null) { folderConsoleStatusTimer.Stop(); folderConsoleStatusTimer.Dispose(); folderConsoleStatusTimer = null; } } catch { }
+            };
+
+            cmbFolderConsole.SelectedIndexChanged += (s, e) =>
+            {
+                if (loadingFolderConsole) return;
+                if (folderConsoleStatusTimer != null) folderConsoleStatusTimer.Stop();
+                string key = GetFolderConsolePresetKey();
+                if (key == "mini")
+                {
+                    txtFolderConsoleExe.Text = "";
+                    txtFolderConsoleArgs.Text = "";
+                }
+                else if (key == "cmd" || key == "powershell" || key == "wt")
+                {
+                    // Keep the portable command name (e.g. wt.exe survives Store updates);
+                    // the status line below displays the resolved full path.
+                    txtFolderConsoleExe.Text = MainForm.DefaultFolderConsoleExe(key);
+                    txtFolderConsoleArgs.Text = MainForm.DefaultFolderConsoleArgs(key);
+                }
+                UpdateFolderConsoleUiState();
+            };
+            txtFolderConsoleExe.TextChanged += (s, e) =>
+            {
+                if (loadingFolderConsole || folderConsoleStatusTimer == null) return;
+                folderConsoleStatusTimer.Stop();
+                folderConsoleStatusTimer.Start();
+            };
+            UpdateFolderConsoleUiState();
 
             y = AddSection("Panel & hotkeys", "Панель и клавиши", y);
             chkEditMode = new CheckBox { Text = Loc.S("Allow adding icons", "Разрешать добавлять значки"), Left = 20, Top = y, Width = 280, Checked = settings.EditMode, ForeColor = textColor };
@@ -1142,6 +1249,86 @@ namespace WinPanel
             SetHotkeyValue(combo);
         }
 
+        private string GetFolderConsolePresetKey()
+        {
+            if (cmbFolderConsole == null) return "mini";
+            int idx = cmbFolderConsole.SelectedIndex;
+            if (idx < 0 || idx >= FolderConsolePresetKeys.Length) return "mini";
+            return FolderConsolePresetKeys[idx];
+        }
+
+        private void PickConsoleExecutable()
+        {
+            using (var ofd = new OpenFileDialog())
+            {
+                ofd.Title = Loc.S("Choose console executable", "Выберите файл консоли");
+                ofd.Filter = Loc.S("Programs (*.exe)|*.exe|All files (*.*)|*.*", "Программы (*.exe)|*.exe|Все файлы (*.*)|*.*");
+                try
+                {
+                    string cur = (txtFolderConsoleExe.Text ?? "").Trim().Trim('"');
+                    string resolved = MainForm.ResolveConsoleExecutable(cur);
+                    if (!string.IsNullOrEmpty(resolved))
+                        ofd.InitialDirectory = Path.GetDirectoryName(resolved);
+                    else if (cur.Length > 0 && Directory.Exists(Path.GetDirectoryName(cur)))
+                        ofd.InitialDirectory = Path.GetDirectoryName(cur);
+                    else if (Directory.Exists(@"C:\Program Files"))
+                        ofd.InitialDirectory = @"C:\Program Files";
+                }
+                catch { }
+                if (ofd.ShowDialog(this) == DialogResult.OK)
+                {
+                    txtFolderConsoleExe.Text = ofd.FileName;
+                    UpdateFolderConsoleStatus();
+                }
+            }
+        }
+
+        private void UpdateFolderConsoleUiState()
+        {
+            bool custom = GetFolderConsolePresetKey() != "mini";
+            if (lblFolderConsoleExe != null) lblFolderConsoleExe.Enabled = custom;
+            if (txtFolderConsoleExe != null) txtFolderConsoleExe.Enabled = custom;
+            if (btnPickConsole != null) btnPickConsole.Enabled = custom;
+            if (lblFolderConsoleArgs != null) lblFolderConsoleArgs.Enabled = custom;
+            if (txtFolderConsoleArgs != null) txtFolderConsoleArgs.Enabled = custom;
+            UpdateFolderConsoleStatus();
+        }
+
+        private void UpdateFolderConsoleStatus()
+        {
+            if (lblFolderConsoleStatus == null) return;
+            string key = GetFolderConsolePresetKey();
+            bool light = UiPalette.IsLight;
+            if (key == "mini")
+            {
+                lblFolderConsoleStatus.ForeColor = UiPalette.Dim;
+                lblFolderConsoleStatus.Text = Loc.S("Built-in Mini Explorer opens on the folder.", "По папке открывается встроенный мини-проводник.");
+                return;
+            }
+            string exe = (txtFolderConsoleExe != null ? txtFolderConsoleExe.Text : "") ?? "";
+            exe = exe.Trim();
+            if (exe.Length == 0)
+            {
+                lblFolderConsoleStatus.ForeColor = light ? Color.FromArgb(190, 60, 20) : Color.FromArgb(235, 130, 80);
+                lblFolderConsoleStatus.Text = Loc.S("Specify the executable path (use \"...\").", "Укажите путь к .exe (кнопка «...»).");
+                return;
+            }
+            string resolved = MainForm.ResolveConsoleExecutable(exe);
+            if (!string.IsNullOrEmpty(resolved))
+            {
+                lblFolderConsoleStatus.ForeColor = light ? Color.FromArgb(35, 125, 55) : Color.FromArgb(120, 200, 135);
+                lblFolderConsoleStatus.Text = Loc.S("Found: ", "Найдено: ") + resolved;
+            }
+            else
+            {
+                string presetLabel = (cmbFolderConsole != null && cmbFolderConsole.SelectedItem != null)
+                    ? cmbFolderConsole.SelectedItem.ToString()
+                    : key;
+                lblFolderConsoleStatus.ForeColor = light ? Color.FromArgb(190, 60, 20) : Color.FromArgb(235, 130, 80);
+                lblFolderConsoleStatus.Text = Loc.S("Not found for ", "Не найдено для ") + presetLabel + ": " + exe + Loc.S(" — pick via \"...\"", " — укажите через «...»");
+            }
+        }
+
         private void SetHotkeyValue(string value)
         {
             hotkeyValue = value;
@@ -1314,7 +1501,33 @@ namespace WinPanel
             settings.MinimizeToTray = chkMinimizeToTray.Checked;
             settings.OpenFoldersInPopup = cmbFolders.SelectedIndex == 1;
             settings.FolderOpenProgram = (txtFolderOpenProgram.Text ?? "").Trim();
-            settings.FolderConsole = (txtFolderConsole.Text ?? "").Trim();
+            string conPreset = GetFolderConsolePresetKey();
+            if (conPreset == "mini")
+            {
+                settings.FolderConsole = "";
+                settings.FolderConsolePreset = "mini";
+            }
+            else
+            {
+                string conExe = (txtFolderConsoleExe.Text ?? "").Trim();
+                string conArgs = (txtFolderConsoleArgs.Text ?? "").Trim();
+                string conResolved = MainForm.ResolveConsoleExecutable(conExe);
+                if (string.IsNullOrEmpty(conResolved))
+                {
+                    string presetLabel = cmbFolderConsole.SelectedItem != null ? cmbFolderConsole.SelectedItem.ToString() : conPreset;
+                    string msg = string.IsNullOrEmpty(conExe)
+                        ? Loc.S("No executable specified for \"", "Не указан путь к .exe для «") + presetLabel + Loc.S("\". Choose the console executable?", "». Указать файл консоли?")
+                        : Loc.S("Executable not found for \"", "Для «") + presetLabel + Loc.S("\":\n", "» не найден исполняемый файл:\n") + conExe + "\n\n" + Loc.S("Choose the right executable path?", "Указать правильный путь к .exe?");
+                    if (ConfirmDialog.ShowConfirm(this, Loc.S("Console path not found", "Путь к консоли не найден"), msg, null, Loc.S("Choose path...", "Указать путь...")))
+                    {
+                        PickConsoleExecutable();
+                    }
+                    try { txtFolderConsoleExe.Focus(); } catch { }
+                    return;
+                }
+                settings.FolderConsole = MainForm.ComposeFolderConsoleCommand(conExe, conArgs);
+                settings.FolderConsolePreset = conPreset;
+            }
             settings.MiniExplorerCtrlClick = chkMiniExplorer.Checked;
             // Any Mod+Key combination typed into the editable dropdown; invalid
             // input keeps the dialog open with an explanation.

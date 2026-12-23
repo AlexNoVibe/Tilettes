@@ -5214,37 +5214,39 @@ namespace WinPanel
                 else
                 {
                     exe = p;
-                    if (!File.Exists(p))
+                    if (!File.Exists(Environment.ExpandEnvironmentVariables(p)))
                     {
                         // "C:\Program Files\TC\tc.exe /O "%1"": walk the spaces and
-                        // cut at the first prefix that exists as a file.
+                        // cut at the first prefix that exists as a file (expanding
+                        // env vars such as %SystemRoot% during the probe).
                         for (int i = 0; i < p.Length; i++)
                         {
                             if (p[i] != ' ') continue;
                             string cand = p.Substring(0, i);
-                            if (File.Exists(cand)) { exe = cand; rest = p.Substring(i + 1).Trim(); break; }
+                            if (File.Exists(Environment.ExpandEnvironmentVariables(cand))) { exe = cand; rest = p.Substring(i + 1).Trim(); break; }
                         }
                         // Still nothing and the line starts with a bare command
                         // name ("cmd /K ...", "wt -d ..."): resolve it the way
                         // the shell would - through System32 and PATH - so the
                         // short forms from the hint work as-is.
-                        if (rest.Length == 0 && p.IndexOf('\\') < 0)
+                        if (rest.Length == 0 && p.IndexOf(' ') > 0)
                         {
                             int sp = p.IndexOf(' ');
-                            string first = sp > 0 ? p.Substring(0, sp) : p;
-                            string[] dirs = null;
-                            try { dirs = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'); } catch { }
-                            if (dirs != null && dirs.Length > 0)
+                            string first = p.Substring(0, sp);
+                            if (first.IndexOf('\\') < 0 && first.IndexOf('/') < 0)
                             {
-                                foreach (string dir in dirs)
+                                string resolved = ResolveConsoleExecutable(first);
+                                if (!string.IsNullOrEmpty(resolved))
                                 {
-                                    if (string.IsNullOrEmpty(dir)) continue;
-                                    string cand;
-                                    try { cand = System.IO.Path.Combine(dir.Trim(), first + ".exe"); }
-                                    catch { continue; }
-                                    if (File.Exists(cand)) { exe = cand; rest = sp > 0 ? p.Substring(sp + 1).Trim() : ""; break; }
+                                    exe = resolved;
+                                    rest = p.Substring(sp + 1).Trim();
                                 }
                             }
+                        }
+                        else if (rest.Length == 0 && p.IndexOf('\\') < 0 && p.IndexOf('/') < 0)
+                        {
+                            string resolved = ResolveConsoleExecutable(p);
+                            if (!string.IsNullOrEmpty(resolved)) exe = resolved;
                         }
                     }
                 }
@@ -5488,6 +5490,142 @@ namespace WinPanel
             return null;
         }
 
+        internal static string DefaultFolderConsoleExe(string preset)
+        {
+            if (preset == "cmd") return "cmd.exe";
+            if (preset == "powershell") return "powershell.exe";
+            if (preset == "wt") return "wt.exe";
+            return "";
+        }
+
+        internal static string DefaultFolderConsoleArgs(string preset)
+        {
+            if (preset == "cmd") return "/K cd /d \"%1\"";
+            if (preset == "powershell") return "-NoExit -Command \"Set-Location -LiteralPath '%1'\"";
+            if (preset == "wt") return "-d \"%1\"";
+            return "";
+        }
+
+        internal static string DetectFolderConsolePreset(string exe)
+        {
+            if (string.IsNullOrWhiteSpace(exe)) return "mini";
+            string name = "";
+            try { name = Path.GetFileNameWithoutExtension(exe.Trim().Trim('"')).ToLowerInvariant(); }
+            catch { name = ""; }
+            if (name == "cmd") return "cmd";
+            if (name == "powershell" || name == "pwsh") return "powershell";
+            if (name == "wt" || name == "windowsterminal") return "wt";
+            return "custom";
+        }
+
+        internal static string ComposeFolderConsoleCommand(string exe, string args)
+        {
+            string e = (exe ?? "").Trim();
+            string a = (args ?? "").Trim();
+            if (e.Length == 0) return "";
+            if (e.IndexOf(' ') >= 0 && !(e.StartsWith("\"", StringComparison.Ordinal) && e.EndsWith("\"", StringComparison.Ordinal)))
+                e = "\"" + e + "\"";
+            return a.Length > 0 ? e + " " + a : e;
+        }
+
+        // Resolves a console executable path: expands env vars, checks direct
+        // file path, searches PATH (with or without .exe), then checks Windows
+        // App Paths registry entries (covers Microsoft Store aliases like wt.exe).
+        internal static string ResolveConsoleExecutable(string exeInput)
+        {
+            if (string.IsNullOrWhiteSpace(exeInput)) return null;
+            try
+            {
+                string raw = exeInput.Trim().Trim('"');
+                if (raw.Length == 0) return null;
+                string expanded = Environment.ExpandEnvironmentVariables(raw);
+                if (expanded.IndexOf('\\') >= 0 || expanded.IndexOf('/') >= 0 || Path.IsPathRooted(expanded))
+                {
+                    if (File.Exists(expanded)) return expanded;
+                    return null;
+                }
+
+                bool endsWithExe = expanded.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+                string[] dirs = null;
+                try { dirs = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'); } catch { }
+                if (dirs != null)
+                {
+                    foreach (string dir in dirs)
+                    {
+                        if (string.IsNullOrEmpty(dir)) continue;
+                        string d = dir.Trim().Trim('"');
+                        if (d.Length == 0) continue;
+                        try
+                        {
+                            string cand = Path.Combine(d, expanded);
+                            if (!endsWithExe)
+                            {
+                                string candExe = cand + ".exe";
+                                if (File.Exists(candExe)) return candExe;
+                            }
+                            if (File.Exists(cand)) return cand;
+                        }
+                        catch { }
+                    }
+                }
+
+                // Windows App Paths fallback (HKCU then HKLM, checking 64-bit
+                // view as well so 32-bit Tilettes finds 64-bit apps).
+                string keyName = endsWithExe ? expanded : expanded + ".exe";
+                string subPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + keyName;
+                Microsoft.Win32.RegistryHive[] hives = new Microsoft.Win32.RegistryHive[]
+                {
+                    Microsoft.Win32.RegistryHive.CurrentUser,
+                    Microsoft.Win32.RegistryHive.LocalMachine
+                };
+                Microsoft.Win32.RegistryView[] views = Environment.Is64BitOperatingSystem
+                    ? new Microsoft.Win32.RegistryView[] { Microsoft.Win32.RegistryView.Registry64, Microsoft.Win32.RegistryView.Registry32 }
+                    : new Microsoft.Win32.RegistryView[] { Microsoft.Win32.RegistryView.Default };
+                foreach (var hive in hives)
+                {
+                    foreach (var view in views)
+                    {
+                        try
+                        {
+                            using (var baseKey = Microsoft.Win32.RegistryKey.OpenBaseKey(hive, view))
+                            using (var k = baseKey.OpenSubKey(subPath))
+                            {
+                                if (k == null) continue;
+                                object val = k.GetValue(null);
+                                string p = val == null ? null : val.ToString().Trim().Trim('"');
+                                if (!string.IsNullOrEmpty(p) && File.Exists(p)) return p;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static bool IsPowerShellExe(string exe)
+        {
+            if (string.IsNullOrEmpty(exe)) return false;
+            try
+            {
+                string n = Path.GetFileNameWithoutExtension(exe.Trim().Trim('"')).ToLowerInvariant();
+                return n == "powershell" || n == "pwsh";
+            }
+            catch { return false; }
+        }
+
+        private static bool IsCmdExe(string exe)
+        {
+            if (string.IsNullOrEmpty(exe)) return false;
+            try
+            {
+                string n = Path.GetFileNameWithoutExtension(exe.Trim().Trim('"')).ToLowerInvariant();
+                return n == "cmd";
+            }
+            catch { return false; }
+        }
+
         // Core shared with the folder popup (which carries its own settings).
         internal static bool LaunchFolderConsoleCmd(Settings st, string folder)
         {
@@ -5498,7 +5636,14 @@ namespace WinPanel
                 if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return false;
                 string exe, argsTemplate;
                 if (!SplitCommandTemplate(cmd, out exe, out argsTemplate)) return false;
-                StartDetached(exe, FolderOpenArgs(argsTemplate, exe, folder), folder);
+                string resolvedExe = ResolveConsoleExecutable(exe);
+                if (string.IsNullOrEmpty(resolvedExe))
+                {
+                    AppLog.Write("LaunchFolderConsole: executable not found: " + exe);
+                    ReportLaunchError(Loc.S("Console not found: ", "Консоль не найдена: ") + exe);
+                    return true;
+                }
+                StartDetached(resolvedExe, FolderOpenArgs(argsTemplate, resolvedExe, folder), folder);
                 return true;
             }
             catch (Exception ex)
@@ -5516,13 +5661,39 @@ namespace WinPanel
         // in the running instance is /O, so that is defaulted for it.
         internal static string FolderOpenArgs(string argsTemplate, string exe, string folder)
         {
-            string q = "\"" + folder + "\"";
+            bool isPs = IsPowerShellExe(exe);
+            bool isCmd = IsCmdExe(exe);
+            // In Win32 CLI argument parsing (e.g. wt.exe), a trailing backslash
+            // before a closing quote (`"C:\"`) escapes the quote and breaks the
+            // argument. Doubling it (`"C:\\"`) fixes root drives; cmd.exe does
+            // not escape `\"`, so it keeps `"C:\"`.
+            string cliFolder = (!isCmd && folder.EndsWith("\\", StringComparison.Ordinal))
+                ? folder + "\\"
+                : folder;
+            string q = "\"" + cliFolder + "\"";
             if (!string.IsNullOrEmpty(argsTemplate))
             {
                 if (argsTemplate.IndexOf("%1", StringComparison.Ordinal) >= 0)
-                    return argsTemplate.Replace("\"%1\"", q).Replace("%1", q);
+                {
+                    // Single-pass replacement so a folder path containing literal
+                    // "%1" (valid on NTFS) is never substituted a second time.
+                    string psSingle = isPs ? "'" + folder.Replace("'", "''") + "'" : null;
+                    return System.Text.RegularExpressions.Regex.Replace(
+                        argsTemplate,
+                        "'%1'|\"%1\"|%1",
+                        delegate(System.Text.RegularExpressions.Match m)
+                        {
+                            if (isPs && m.Value == "'%1'") return psSingle;
+                            if (m.Value == "'%1'") return "'" + folder + "'";
+                            return q;
+                        });
+                }
+                // PowerShell interprets a trailing bare path as a command to run;
+                // rely on WorkingDirectory instead.
+                if (isPs) return argsTemplate;
                 return argsTemplate + " " + q;
             }
+            if (isPs) return "";
             string name = Path.GetFileName(exe).ToLowerInvariant();
             if (name.StartsWith("totalcmd", StringComparison.Ordinal)) return "/O " + q;
             return q;
@@ -13392,6 +13563,12 @@ namespace WinPanel
                     if (string.Equals(cmdArgs[i], "--shell-exec", StringComparison.OrdinalIgnoreCase) && i + 1 < cmdArgs.Length)
                     {
                         bool ok = ShellLauncher.ExecutePayload(cmdArgs[i + 1]);
+                        Environment.ExitCode = ok ? 0 : 1;
+                        return;
+                    }
+                    if (string.Equals(cmdArgs[i], "--console-host", StringComparison.OrdinalIgnoreCase) && i + 2 < cmdArgs.Length)
+                    {
+                        bool ok = ShellLauncher.RunConsoleHost(cmdArgs[i + 1], cmdArgs[i + 2]);
                         Environment.ExitCode = ok ? 0 : 1;
                         return;
                     }

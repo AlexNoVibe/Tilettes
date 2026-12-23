@@ -1,5 +1,9 @@
 using System;
+using System.IO;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Threading;
 
 namespace WinPanel
@@ -400,10 +404,20 @@ namespace WinPanel
     public static class ShellLauncher
     {
         private const uint ProcessQueryLimitedInformation = 0x1000;
+        private const uint TokenQuery = 0x0008;
         private const uint TokenDuplicate = 0x0002;
         private const uint MaximumAllowed = 0x02000000;
         private const int SecurityImpersonation = 2;
         private const int TokenPrimary = 1;
+        private const uint CreateNoWindow = 0x08000000;
+        private const uint WAIT_OBJECT_0 = 0x00000000;
+        private const uint WAIT_TIMEOUT = 0x00000102;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetShellWindow();
@@ -549,12 +563,11 @@ namespace WinPanel
             return Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(raw));
         }
 
-        private static bool TryLaunchNonElevatedHelper(System.Diagnostics.ProcessStartInfo psi)
+        private static bool TryDuplicateShellToken(out IntPtr hPrimaryToken)
         {
+            hPrimaryToken = IntPtr.Zero;
             IntPtr hShellProc = IntPtr.Zero;
             IntPtr hShellToken = IntPtr.Zero;
-            IntPtr hPrimaryToken = IntPtr.Zero;
-            var pi = new PROCESS_INFORMATION();
             try
             {
                 IntPtr shellWnd = GetShellWindow();
@@ -567,10 +580,37 @@ namespace WinPanel
                 hShellProc = OpenProcess(ProcessQueryLimitedInformation, false, shellPid);
                 if (hShellProc == IntPtr.Zero) return false;
 
-                if (!OpenProcessToken(hShellProc, TokenDuplicate, out hShellToken))
+                if (!OpenProcessToken(hShellProc, TokenDuplicate | TokenQuery, out hShellToken))
                     return false;
 
                 if (!DuplicateTokenEx(hShellToken, MaximumAllowed, IntPtr.Zero, SecurityImpersonation, TokenPrimary, out hPrimaryToken))
+                {
+                    hPrimaryToken = IntPtr.Zero;
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("ShellLauncher.TryDuplicateShellToken", ex);
+                if (hPrimaryToken != IntPtr.Zero) CloseHandle(hPrimaryToken);
+                hPrimaryToken = IntPtr.Zero;
+                return false;
+            }
+            finally
+            {
+                if (hShellToken != IntPtr.Zero) CloseHandle(hShellToken);
+                if (hShellProc != IntPtr.Zero) CloseHandle(hShellProc);
+            }
+        }
+
+        private static bool TryLaunchNonElevatedHelper(System.Diagnostics.ProcessStartInfo psi)
+        {
+            IntPtr hPrimaryToken = IntPtr.Zero;
+            var pi = new PROCESS_INFORMATION();
+            try
+            {
+                if (!TryDuplicateShellToken(out hPrimaryToken))
                     return false;
 
                 string exe = System.Windows.Forms.Application.ExecutablePath;
@@ -597,8 +637,294 @@ namespace WinPanel
                 if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
                 if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
                 if (hPrimaryToken != IntPtr.Zero) CloseHandle(hPrimaryToken);
-                if (hShellToken != IntPtr.Zero) CloseHandle(hShellToken);
-                if (hShellProc != IntPtr.Zero) CloseHandle(hShellProc);
+            }
+        }
+
+        // Synchronized wrapper around a native process handle so UI, StopShell,
+        // and the exit-watcher thread never reuse a PID or touch a closed handle.
+        public sealed class ConsoleHostHandle : IDisposable
+        {
+            private readonly object sync = new object();
+            private IntPtr handle;
+            private bool closed;
+
+            internal ConsoleHostHandle(IntPtr hProcess)
+            {
+                handle = hProcess;
+            }
+
+            public bool IsAlive()
+            {
+                lock (sync)
+                {
+                    if (closed || handle == IntPtr.Zero) return false;
+                    return WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+                }
+            }
+
+            public void Terminate()
+            {
+                lock (sync)
+                {
+                    if (closed || handle == IntPtr.Zero) return;
+                    if (WaitForSingleObject(handle, 0) == WAIT_TIMEOUT)
+                    {
+                        try { TerminateProcess(handle, 1); } catch { }
+                    }
+                }
+            }
+
+            public void Dispose()
+            {
+                lock (sync)
+                {
+                    if (closed) return;
+                    closed = true;
+                    if (handle != IntPtr.Zero)
+                    {
+                        CloseHandle(handle);
+                        handle = IntPtr.Zero;
+                    }
+                }
+            }
+        }
+
+        private static bool IsValidConsolePipePrefix(string pipePrefix)
+        {
+            if (string.IsNullOrEmpty(pipePrefix) || !pipePrefix.StartsWith("tilettes_con_", StringComparison.Ordinal))
+                return false;
+            for (int i = 0; i < pipePrefix.Length; i++)
+            {
+                char c = pipePrefix[i];
+                bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        private static SecurityIdentifier TryGetShellTokenUserSid()
+        {
+            IntPtr hPrimaryToken = IntPtr.Zero;
+            try
+            {
+                if (!TryDuplicateShellToken(out hPrimaryToken)) return null;
+                using (var id = new WindowsIdentity(hPrimaryToken))
+                    return id.User;
+            }
+            catch { return null; }
+            finally
+            {
+                if (hPrimaryToken != IntPtr.Zero) CloseHandle(hPrimaryToken);
+            }
+        }
+
+        // Builds a PipeSecurity granting access to the current elevated user SID
+        // and, when different (over-the-shoulder admin), to the desktop shell
+        // user SID so the non-elevated helper can connect. Returns null on
+        // failure rather than an empty deny-all DACL.
+        public static PipeSecurity CreateUserPipeSecurity()
+        {
+            try
+            {
+                SecurityIdentifier currentSid = null;
+                using (var id = WindowsIdentity.GetCurrent())
+                    currentSid = id.User;
+                if (currentSid == null) return null;
+
+                var ps = new PipeSecurity();
+                ps.AddAccessRule(new PipeAccessRule(currentSid, PipeAccessRights.FullControl, AccessControlType.Allow));
+                SecurityIdentifier shellSid = TryGetShellTokenUserSid();
+                if (shellSid != null && !shellSid.Equals(currentSid))
+                    ps.AddAccessRule(new PipeAccessRule(shellSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
+                return ps;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("ShellLauncher.CreateUserPipeSecurity", ex);
+                return null;
+            }
+        }
+
+        // Spawns a hidden non-elevated `--console-host` helper using the
+        // desktop shell token. Returns a synchronized handle to the child
+        // process (no PID reuse risk) or null on failure.
+        public static ConsoleHostHandle TryLaunchNonElevatedConsoleHost(string pipePrefix, string workDir)
+        {
+            if (!IsValidConsolePipePrefix(pipePrefix)) return null;
+            IntPtr hPrimaryToken = IntPtr.Zero;
+            var pi = new PROCESS_INFORMATION();
+            bool handedOff = false;
+            try
+            {
+                if (!TryDuplicateShellToken(out hPrimaryToken))
+                    return null;
+
+                string exe = System.Windows.Forms.Application.ExecutablePath;
+                string wdArg = string.IsNullOrEmpty(workDir)
+                    ? "-"
+                    : Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(workDir));
+                string cmdLine = "\"" + exe + "\" --console-host " + pipePrefix + " " + wdArg;
+                string exeDir = System.IO.Path.GetDirectoryName(exe) ?? "";
+
+                var si = new STARTUPINFO();
+                si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+
+                if (!CreateProcessWithTokenW(hPrimaryToken, 0, null, cmdLine, CreateNoWindow, IntPtr.Zero, exeDir, ref si, out pi))
+                {
+                    AppLog.Write("ShellLauncher: console-host CreateProcessWithTokenW failed, err=" + Marshal.GetLastWin32Error());
+                    return null;
+                }
+                handedOff = true;
+                return new ConsoleHostHandle(pi.hProcess);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("ShellLauncher.TryLaunchNonElevatedConsoleHost", ex);
+                return null;
+            }
+            finally
+            {
+                if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+                if (!handedOff && pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+                if (hPrimaryToken != IntPtr.Zero) CloseHandle(hPrimaryToken);
+            }
+        }
+
+        // Runs inside the non-elevated `--console-host` helper process: connects
+        // to the three named pipes created by MiniExplorerForm, starts cmd.exe
+        // under this standard user token, and pumps raw stdio bytes until the
+        // pipes close or cmd.exe exits.
+        public static bool RunConsoleHost(string pipePrefix, string workDirArg)
+        {
+            if (!IsValidConsolePipePrefix(pipePrefix))
+                return false;
+
+            string workDir = null;
+            if (!string.IsNullOrEmpty(workDirArg) && workDirArg != "-")
+            {
+                try { workDir = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(workDirArg)); }
+                catch { workDir = null; }
+            }
+
+            NamedPipeClientStream pipeIn = null;
+            NamedPipeClientStream pipeOut = null;
+            NamedPipeClientStream pipeErr = null;
+            System.Diagnostics.Process proc = null;
+            var procExitedEvent = new ManualResetEvent(false);
+            try
+            {
+                // pipeIn is asynchronous so natural cmd.exe exit unblocks the
+                // reader immediately instead of hanging in synchronous ReadFile.
+                pipeIn = new NamedPipeClientStream(".", pipePrefix + "_in", PipeDirection.In, PipeOptions.Asynchronous);
+                pipeOut = new NamedPipeClientStream(".", pipePrefix + "_out", PipeDirection.Out);
+                pipeErr = new NamedPipeClientStream(".", pipePrefix + "_err", PipeDirection.Out);
+                pipeIn.Connect(5000);
+                pipeOut.Connect(5000);
+                pipeErr.Connect(5000);
+
+                string cmdExe = "cmd.exe";
+                try
+                {
+                    string sysCmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+                    if (File.Exists(sysCmd)) cmdExe = sysCmd;
+                }
+                catch { }
+                var psi = new System.Diagnostics.ProcessStartInfo(cmdExe);
+                psi.UseShellExecute = false;
+                psi.RedirectStandardInput = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.CreateNoWindow = true;
+                try { if (!string.IsNullOrEmpty(workDir) && Directory.Exists(workDir)) psi.WorkingDirectory = workDir; } catch { }
+
+                proc = new System.Diagnostics.Process();
+                proc.StartInfo = psi;
+                proc.EnableRaisingEvents = true;
+                proc.Exited += delegate
+                {
+                    try { procExitedEvent.Set(); } catch { }
+                };
+                proc.Start();
+
+                var pOutRef = pipeOut;
+                var pErrRef = pipeErr;
+                var stdOut = proc.StandardOutput.BaseStream;
+                var stdErr = proc.StandardError.BaseStream;
+                var tOut = new Thread(delegate() { PumpStream(stdOut, pOutRef, true); });
+                tOut.IsBackground = true;
+                tOut.Start();
+                var tErr = new Thread(delegate() { PumpStream(stdErr, pErrRef, true); });
+                tErr.IsBackground = true;
+                tErr.Start();
+
+                var stdIn = proc.StandardInput.BaseStream;
+                PumpPipeInToStream(pipeIn, stdIn, procExitedEvent);
+
+                bool exited = procExitedEvent.WaitOne(0);
+                if (!exited)
+                {
+                    try { if (!proc.HasExited) proc.Kill(); } catch { }
+                }
+                try { proc.WaitForExit(1000); } catch { }
+                try { tOut.Join(500); } catch { }
+                try { tErr.Join(500); } catch { }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("ShellLauncher.RunConsoleHost", ex);
+                return false;
+            }
+            finally
+            {
+                try { if (proc != null && !proc.HasExited) proc.Kill(); } catch { }
+                try { if (proc != null) proc.Dispose(); } catch { }
+                try { if (pipeIn != null) pipeIn.Dispose(); } catch { }
+                try { if (pipeOut != null) pipeOut.Dispose(); } catch { }
+                try { if (pipeErr != null) pipeErr.Dispose(); } catch { }
+                try { procExitedEvent.Dispose(); } catch { }
+            }
+        }
+
+        private static void PumpPipeInToStream(NamedPipeClientStream src, Stream dst, ManualResetEvent stopEvent)
+        {
+            byte[] buf = new byte[4096];
+            try
+            {
+                while (!stopEvent.WaitOne(0))
+                {
+                    IAsyncResult ar = src.BeginRead(buf, 0, buf.Length, null, null);
+                    int which = WaitHandle.WaitAny(new WaitHandle[] { ar.AsyncWaitHandle, stopEvent });
+                    if (which == 1) break; // cmd.exe exited naturally
+                    int n = src.EndRead(ar);
+                    if (n <= 0) break;     // parent closed pipe
+                    dst.Write(buf, 0, n);
+                    dst.Flush();
+                }
+            }
+            catch { }
+        }
+
+        private static void PumpStream(Stream src, Stream dst, bool disposeDst)
+        {
+            byte[] buf = new byte[4096];
+            try
+            {
+                int n;
+                while ((n = src.Read(buf, 0, buf.Length)) > 0)
+                {
+                    dst.Write(buf, 0, n);
+                    dst.Flush();
+                }
+            }
+            catch { }
+            finally
+            {
+                if (disposeDst)
+                {
+                    try { dst.Flush(); } catch { }
+                    try { dst.Dispose(); } catch { }
+                }
             }
         }
     }

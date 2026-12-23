@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -111,7 +112,11 @@ namespace WinPanel
 
         // console
         private Process shell;
+        private NamedPipeServerStream pipeIn, pipeOut, pipeErr;
+        private ShellLauncher.ConsoleHostHandle helperProc;
+        private volatile int shellGeneration;
         private StreamWriter shellIn;
+        private Bitmap itemBackBuf;
         private readonly List<string> cmdHistory = new List<string>();
         private int cmdHistoryPos = 0;
         private const string Sentinel = "__WPMARK__";
@@ -354,7 +359,7 @@ namespace WinPanel
             btnBmAdd.Click += (s, e) => ShowBookmarksAddMenu();
             this.Controls.Add(btnBmAdd);
 
-            bookmarksList = new ListBox
+            bookmarksList = new BufferedListBox
             {
                 Left = 8,
                 Top = 88,
@@ -372,7 +377,7 @@ namespace WinPanel
             bookmarksList.MouseDown += BookmarksList_MouseDown;
             bookmarksList.MouseMove += BookmarksList_MouseMove;
             bookmarksList.MouseUp += BookmarksList_MouseUp;
-            bookmarksList.MouseLeave += (s, e) => { if (hoverBm != -1) { hoverBm = -1; bookmarksList.Invalidate(); } };
+            bookmarksList.MouseLeave += (s, e) => { if (hoverBm != -1) { int old = hoverBm; hoverBm = -1; InvalidateListItem(bookmarksList, old); } };
             this.Controls.Add(bookmarksList);
 
             // ---------- bookmarks width splitter (drag to resize the left panel) ----------
@@ -385,7 +390,7 @@ namespace WinPanel
             this.Controls.Add(bmSplitter);
 
             // ---------- file list ----------
-            fileList = new ListBox
+            fileList = new BufferedListBox
             {
                 Left = 216,
                 Top = 88,
@@ -404,7 +409,7 @@ namespace WinPanel
             fileList.KeyPress += FileList_KeyPress;
             fileList.MouseDown += FileList_MouseDown;
             fileList.MouseMove += FileList_MouseMove;
-            fileList.MouseLeave += (s, e) => { if (hoverFile != -1) { hoverFile = -1; fileList.Invalidate(); } };
+            fileList.MouseLeave += (s, e) => { if (hoverFile != -1) { int old = hoverFile; hoverFile = -1; InvalidateListItem(fileList, old); } };
             this.Controls.Add(fileList);
 
             // ---------- splitter (drag to resize the console) ----------
@@ -487,6 +492,7 @@ namespace WinPanel
             this.FormClosed += (s, e) =>
             {
                 StopShell();
+                try { if (itemBackBuf != null) { itemBackBuf.Dispose(); itemBackBuf = null; } } catch { }
                 try { boldFont.Dispose(); } catch { }
                 foreach (var b in iconCache.Values)
                 {
@@ -1561,7 +1567,13 @@ namespace WinPanel
         private void FileList_MouseMove(object sender, MouseEventArgs e)
         {
             int i = fileList.IndexFromPoint(e.Location);
-            if (i != hoverFile) { hoverFile = i; fileList.Invalidate(); }
+            if (i != hoverFile)
+            {
+                int old = hoverFile;
+                hoverFile = i;
+                InvalidateListItem(fileList, old);
+                InvalidateListItem(fileList, hoverFile);
+            }
         }
 
         private void FileList_MouseDown(object sender, MouseEventArgs e)
@@ -1676,6 +1688,38 @@ namespace WinPanel
             return path;
         }
 
+        private static void InvalidateListItem(ListBox lb, int index)
+        {
+            if (lb == null || lb.IsDisposed || index < 0 || index >= lb.Items.Count) return;
+            try
+            {
+                Rectangle r = lb.GetItemRectangle(index);
+                if (r.IntersectsWith(lb.ClientRectangle)) lb.Invalidate(r);
+            }
+            catch { }
+        }
+
+        private void DrawItemBuffered(DrawItemEventArgs e, Action<Graphics, Rectangle> draw)
+        {
+            Rectangle bounds = e.Bounds;
+            if (bounds.Width <= 0 || bounds.Height <= 0) return;
+            if (itemBackBuf == null || itemBackBuf.Width < bounds.Width || itemBackBuf.Height < bounds.Height)
+            {
+                int oldW = itemBackBuf != null ? itemBackBuf.Width : 0;
+                int oldH = itemBackBuf != null ? itemBackBuf.Height : 0;
+                try { if (itemBackBuf != null) itemBackBuf.Dispose(); } catch { }
+                int nw = Math.Max(bounds.Width, oldW);
+                int nh = Math.Max(bounds.Height, oldH);
+                // Reallocate generously to avoid churn while resizing.
+                itemBackBuf = new Bitmap(Math.Max(64, nw), Math.Max(24, nh));
+            }
+            using (var bg = Graphics.FromImage(itemBackBuf))
+            {
+                draw(bg, new Rectangle(0, 0, bounds.Width, bounds.Height));
+            }
+            e.Graphics.DrawImage(itemBackBuf, bounds, new Rectangle(0, 0, bounds.Width, bounds.Height), GraphicsUnit.Pixel);
+        }
+
         private void FileList_DrawItem(object sender, DrawItemEventArgs e)
         {
             if (searchMode)
@@ -1685,27 +1729,29 @@ namespace WinPanel
             }
             if (e.Index < 0 || e.Index >= entries.Count) return;
             var en = entries[e.Index];
-            var g = e.Graphics;
             bool sel = (e.State & DrawItemState.Selected) != 0;
             bool hov = e.Index == hoverFile;
-            using (var back = new SolidBrush((sel || hov) ? hoverColor : listColor))
-                g.FillRectangle(back, e.Bounds);
-
-            var ic = GetEntryIcon(en);
-            if (ic != null) g.DrawImage(ic, new Rectangle(e.Bounds.Left + 6, e.Bounds.Top + 4, 16, 16));
-
-            int ty = e.Bounds.Top + 5;
-            TextRenderer.DrawText(g, en.Name, this.Font, new Point(e.Bounds.Left + 28, ty), textColor);
-
-            if (!en.IsDir)
+            DrawItemBuffered(e, delegate(Graphics g, Rectangle r)
             {
-                string s = FormatSize(en.Size);
-                var sz = TextRenderer.MeasureText(s, this.Font);
-                var nameSz = TextRenderer.MeasureText(en.Name, this.Font);
-                int sx = e.Bounds.Right - sz.Width - 10;
-                if (sx > e.Bounds.Left + 28 + nameSz.Width + 24)
-                    TextRenderer.DrawText(g, s, this.Font, new Point(sx, ty), dimColor);
-            }
+                using (var back = new SolidBrush((sel || hov) ? hoverColor : listColor))
+                    g.FillRectangle(back, r);
+
+                var ic = GetEntryIcon(en);
+                if (ic != null) g.DrawImage(ic, new Rectangle(r.Left + 6, r.Top + 4, 16, 16));
+
+                int ty = r.Top + 5;
+                TextRenderer.DrawText(g, en.Name, this.Font, new Point(r.Left + 28, ty), textColor);
+
+                if (!en.IsDir)
+                {
+                    string s = FormatSize(en.Size);
+                    var sz = TextRenderer.MeasureText(s, this.Font);
+                    var nameSz = TextRenderer.MeasureText(en.Name, this.Font);
+                    int sx = r.Right - sz.Width - 10;
+                    if (sx > r.Left + 28 + nameSz.Width + 24)
+                        TextRenderer.DrawText(g, s, this.Font, new Point(sx, ty), dimColor);
+                }
+            });
         }
 
         private Bitmap GetEntryIcon(DirEntry en)
@@ -1928,45 +1974,47 @@ namespace WinPanel
         {
             if (e.Index < 0 || searchItems == null || e.Index >= searchItems.Count) return;
             var it = searchItems[e.Index];
-            var g = e.Graphics;
             bool sel = (e.State & DrawItemState.Selected) != 0;
             bool hov = e.Index == hoverFile;
-            using (var back = new SolidBrush((sel || hov) ? hoverColor : listColor))
-                g.FillRectangle(back, e.Bounds);
-            try
+            DrawItemBuffered(e, delegate(Graphics g, Rectangle r)
             {
-                string key = (it.IsDir ? "d:" : "f:") + it.FullPath.ToLowerInvariant();
-                var ic = GetCachedIcon(key, it.FullPath);
-                if (ic != null) g.DrawImage(ic, new Rectangle(e.Bounds.Left + 6, e.Bounds.Top + 4, 16, 16));
-            }
-            catch { }
-            int ty = e.Bounds.Top + 5;
-
-            // Name with the matched characters highlighted.
-            int hStart, hLen;
-            bool nameHl = UiText.FindHighlight((it.Name ?? "").ToLowerInvariant(), searchVariants, out hStart, out hLen);
-            UiText.DrawHighlighted(g, it.Name, nameHl ? hStart : -1, nameHl ? hLen : 0,
-                this.Font, new Point(e.Bounds.Left + 28, ty), textColor, accentColor, settings.IsLightTheme);
-
-            string sub = it.Dir;
-            if (!string.IsNullOrEmpty(sub))
-            {
-                var nameSz = TextRenderer.MeasureText(it.Name, this.Font);
-                int maxSubW = (e.Bounds.Width / 2);
-                string subDisplay = UiText.FitTail(sub, this.Font, maxSubW);
-                int subW = TextRenderer.MeasureText(subDisplay, this.Font).Width;
-                int sx = e.Bounds.Right - subW - 10;
-                if (sx > e.Bounds.Left + 28 + nameSz.Width + 24)
+                using (var back = new SolidBrush((sel || hov) ? hoverColor : listColor))
+                    g.FillRectangle(back, r);
+                try
                 {
-                    int pStart, pLen;
-                    bool subHl = UiText.FindHighlight(sub.ToLowerInvariant(), searchVariants, out pStart, out pLen);
-                    int cut = sub.Length - (subDisplay.Length - 1);
-                    if (subHl && pStart >= cut)
-                        UiText.DrawHighlighted(g, subDisplay, pStart - cut, pLen, this.Font, new Point(sx, ty), dimColor, accentColor, settings.IsLightTheme);
-                    else
-                        TextRenderer.DrawText(g, subDisplay, this.Font, new Point(sx, ty), dimColor);
+                    string key = (it.IsDir ? "d:" : "f:") + it.FullPath.ToLowerInvariant();
+                    var ic = GetCachedIcon(key, it.FullPath);
+                    if (ic != null) g.DrawImage(ic, new Rectangle(r.Left + 6, r.Top + 4, 16, 16));
                 }
-            }
+                catch { }
+                int ty = r.Top + 5;
+
+                // Name with the matched characters highlighted.
+                int hStart, hLen;
+                bool nameHl = UiText.FindHighlight((it.Name ?? "").ToLowerInvariant(), searchVariants, out hStart, out hLen);
+                UiText.DrawHighlighted(g, it.Name, nameHl ? hStart : -1, nameHl ? hLen : 0,
+                    this.Font, new Point(r.Left + 28, ty), textColor, accentColor, settings.IsLightTheme);
+
+                string sub = it.Dir;
+                if (!string.IsNullOrEmpty(sub))
+                {
+                    var nameSz = TextRenderer.MeasureText(it.Name, this.Font);
+                    int maxSubW = (r.Width / 2);
+                    string subDisplay = UiText.FitTail(sub, this.Font, maxSubW);
+                    int subW = TextRenderer.MeasureText(subDisplay, this.Font).Width;
+                    int sx = r.Right - subW - 10;
+                    if (sx > r.Left + 28 + nameSz.Width + 24)
+                    {
+                        int pStart, pLen;
+                        bool subHl = UiText.FindHighlight(sub.ToLowerInvariant(), searchVariants, out pStart, out pLen);
+                        int cut = sub.Length - (subDisplay.Length - 1);
+                        if (subHl && pStart >= cut)
+                            UiText.DrawHighlighted(g, subDisplay, pStart - cut, pLen, this.Font, new Point(sx, ty), dimColor, accentColor, settings.IsLightTheme);
+                        else
+                            TextRenderer.DrawText(g, subDisplay, this.Font, new Point(sx, ty), dimColor);
+                    }
+                }
+            });
         }
 
         private static string FormatSize(long b)
@@ -2015,42 +2063,46 @@ namespace WinPanel
             if (e.Index < 0 || e.Index >= bmRows.Count) return;
             var row = bmRows[e.Index];
             var b = row.Bm;
-            var g = e.Graphics;
             bool sel = (e.State & DrawItemState.Selected) != 0;
             bool hov = e.Index == hoverBm;
-            using (var back = new SolidBrush((sel || hov) ? hoverColor : listColor))
-                g.FillRectangle(back, e.Bounds);
+            bool drawLine = bmDragging && e.Index == bmDragTarget && e.Index != bmDragIndex;
+            bool dropAbove = bmDragDropAbove;
+            DrawItemBuffered(e, delegate(Graphics g, Rectangle r)
+            {
+                using (var back = new SolidBrush((sel || hov) ? hoverColor : listColor))
+                    g.FillRectangle(back, r);
 
-            int x = e.Bounds.Left + 6 + row.Depth * 14;
-            int ty = e.Bounds.Top + 4;
-            if (b.Kind == "group")
-            {
-                bool exp = expandedGroups.Contains(b.Name);
-                TextRenderer.DrawText(g, exp ? "▾" : "▸", this.Font, new Point(x, ty), accentColor);
-                int cnt = b.Children != null ? b.Children.Count : 0;
-                TextRenderer.DrawText(g, b.Name + " (" + cnt + ")", boldFont, new Point(x + 16, ty), textColor);
-            }
-            else if (b.Kind == "folder")
-            {
-                var ic = GetPathIcon(b.Value);
-                if (ic != null) g.DrawImage(ic, new Rectangle(x, e.Bounds.Top + 3, 16, 16));
-                TextRenderer.DrawText(g, b.Name, this.Font, new Point(x + 22, ty), textColor);
-            }
-            else
-            {
-                TextRenderer.DrawText(g, "›", boldFont, new Point(x, ty), accentColor);
-                // The label shows the bookmark's name; the command stays in the tooltip.
-                string label = !string.IsNullOrEmpty(b.Name) ? b.Name : b.Value;
-                TextRenderer.DrawText(g, label, this.Font, new Point(x + 14, ty), textColor);
-            }
+                int x = r.Left + 6 + row.Depth * 14;
+                int ty = r.Top + 4;
+                if (b.Kind == "group")
+                {
+                    bool exp = expandedGroups.Contains(b.Name);
+                    TextRenderer.DrawText(g, exp ? "▾" : "▸", this.Font, new Point(x, ty), accentColor);
+                    int cnt = b.Children != null ? b.Children.Count : 0;
+                    TextRenderer.DrawText(g, b.Name + " (" + cnt + ")", boldFont, new Point(x + 16, ty), textColor);
+                }
+                else if (b.Kind == "folder")
+                {
+                    var ic = GetPathIcon(b.Value);
+                    if (ic != null) g.DrawImage(ic, new Rectangle(x, r.Top + 3, 16, 16));
+                    TextRenderer.DrawText(g, b.Name, this.Font, new Point(x + 22, ty), textColor);
+                }
+                else
+                {
+                    TextRenderer.DrawText(g, "›", boldFont, new Point(x, ty), accentColor);
+                    // The label shows the bookmark's name; the command stays in the tooltip.
+                    string label = !string.IsNullOrEmpty(b.Name) ? b.Name : b.Value;
+                    TextRenderer.DrawText(g, label, this.Font, new Point(x + 14, ty), textColor);
+                }
 
-            // Insertion line while drag-reordering.
-            if (bmDragging && e.Index == bmDragTarget && e.Index != bmDragIndex)
-            {
-                int ly = bmDragDropAbove ? e.Bounds.Top : e.Bounds.Bottom - 2;
-                using (var pen = new Pen(accentColor, 2f))
-                    g.DrawLine(pen, e.Bounds.Left + 2, ly, e.Bounds.Right - 2, ly);
-            }
+                // Insertion line while drag-reordering.
+                if (drawLine)
+                {
+                    int ly = dropAbove ? r.Top : r.Bottom - 2;
+                    using (var pen = new Pen(accentColor, 2f))
+                        g.DrawLine(pen, r.Left + 2, ly, r.Right - 2, ly);
+                }
+            });
         }
 
         private void BookmarksList_Click(object sender, EventArgs e)
@@ -2120,27 +2172,35 @@ namespace WinPanel
                     else ti = -1;
                     if (ti != bmDragTarget || above != bmDragDropAbove)
                     {
+                        int oldTgt = bmDragTarget;
                         bmDragTarget = ti;
                         bmDragDropAbove = above;
-                        bookmarksList.Invalidate();
+                        InvalidateListItem(bookmarksList, oldTgt);
+                        InvalidateListItem(bookmarksList, bmDragTarget);
                     }
                     return;
                 }
             }
             int i = bookmarksList.IndexFromPoint(e.Location);
-            if (i != hoverBm) { hoverBm = i; bookmarksList.Invalidate(); }
-            try
+            if (i != hoverBm)
             {
-                string t = "";
-                if (i >= 0 && i < bmRows.Count)
+                int old = hoverBm;
+                hoverBm = i;
+                InvalidateListItem(bookmarksList, old);
+                InvalidateListItem(bookmarksList, hoverBm);
+                try
                 {
-                    var b = bmRows[i].Bm;
-                    if (b.Kind == "cmd") t = b.Value;
-                    else if (b.Kind == "folder") t = b.Value;
+                    string t = "";
+                    if (i >= 0 && i < bmRows.Count)
+                    {
+                        var b = bmRows[i].Bm;
+                        if (b.Kind == "cmd") t = b.Value;
+                        else if (b.Kind == "folder") t = b.Value;
+                    }
+                    tip.SetToolTip(bookmarksList, t);
                 }
-                tip.SetToolTip(bookmarksList, t);
+                catch { }
             }
-            catch { }
         }
 
         private void BookmarksList_MouseDown(object sender, MouseEventArgs e)
@@ -2336,50 +2396,164 @@ namespace WinPanel
             return Encoding.Default;
         }
 
+        private bool IsShellAlive()
+        {
+            if (helperProc != null)
+                return helperProc.IsAlive();
+            try { return shell != null && !shell.HasExited; }
+            catch { return false; }
+        }
+
+        private bool TryStartNonElevatedShell(int myGen, Encoding enc)
+        {
+            NamedPipeServerStream pIn = null;
+            NamedPipeServerStream pOut = null;
+            NamedPipeServerStream pErr = null;
+            ShellLauncher.ConsoleHostHandle hHost = null;
+            try
+            {
+                var ps = ShellLauncher.CreateUserPipeSecurity();
+                if (ps == null)
+                    throw new InvalidOperationException("CreateUserPipeSecurity returned null");
+
+                string prefix = "tilettes_con_" + Guid.NewGuid().ToString("N");
+                pIn = new NamedPipeServerStream(prefix + "_in", PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096, ps);
+                pOut = new NamedPipeServerStream(prefix + "_out", PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096, ps);
+                pErr = new NamedPipeServerStream(prefix + "_err", PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096, ps);
+
+                IAsyncResult arIn = pIn.BeginWaitForConnection(null, null);
+                IAsyncResult arOut = pOut.BeginWaitForConnection(null, null);
+                IAsyncResult arErr = pErr.BeginWaitForConnection(null, null);
+
+                hHost = ShellLauncher.TryLaunchNonElevatedConsoleHost(prefix, currentPath);
+                if (hHost == null)
+                    throw new InvalidOperationException("TryLaunchNonElevatedConsoleHost failed");
+
+                // Poll in short slices so an early helper exit aborts right away
+                // instead of blocking the UI thread for the full 5s timeout.
+                int deadline = Environment.TickCount + 5000;
+                IAsyncResult[] waits = new IAsyncResult[] { arIn, arOut, arErr };
+                for (int wi = 0; wi < waits.Length; wi++)
+                {
+                    while (!waits[wi].AsyncWaitHandle.WaitOne(50))
+                    {
+                        if (!hHost.IsAlive())
+                            throw new InvalidOperationException("Console host exited before connecting");
+                        if (deadline - Environment.TickCount <= 0)
+                            throw new TimeoutException("Console host did not connect in time");
+                    }
+                }
+                pIn.EndWaitForConnection(arIn);
+                pOut.EndWaitForConnection(arOut);
+                pErr.EndWaitForConnection(arErr);
+
+                pipeIn = pIn;
+                pipeOut = pOut;
+                pipeErr = pErr;
+                helperProc = hHost;
+                shellIn = new StreamWriter(pipeIn, enc);
+                shellIn.AutoFlush = true;
+
+                var rOut = pipeOut;
+                var rErr = pipeErr;
+                var t1 = new Thread(delegate() { ReadLoop(new StreamReader(rOut, enc)); });
+                t1.IsBackground = true;
+                t1.Start();
+                var t2 = new Thread(delegate() { ReadLoop(new StreamReader(rErr, enc)); });
+                t2.IsBackground = true;
+                t2.Start();
+
+                var watchHost = hHost;
+                var tWatch = new Thread(delegate()
+                {
+                    while (shellGeneration == myGen)
+                    {
+                        if (!watchHost.IsAlive())
+                        {
+                            if (shellGeneration == myGen)
+                                Ui(delegate { AppendConsole(Loc.S("[console process exited - press Restart]", "[процесс консоли завершён — нажмите «Перезапуск»]"), dimColor); });
+                            break;
+                        }
+                        Thread.Sleep(250);
+                    }
+                });
+                tWatch.IsBackground = true;
+                tWatch.Start();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("MiniExplorer: non-elevated console host failed, falling back", ex);
+                try { if (pIn != null) pIn.Dispose(); } catch { }
+                try { if (pOut != null) pOut.Dispose(); } catch { }
+                try { if (pErr != null) pErr.Dispose(); } catch { }
+                if (hHost != null)
+                {
+                    try { hHost.Terminate(); } catch { }
+                    try { hHost.Dispose(); } catch { }
+                }
+                return false;
+            }
+        }
+
         private void StartShell()
         {
             StopShell();
+            int myGen = shellGeneration;
             skipBanner = true;
             lock (sentEcho) { sentEcho.Clear(); }
             try
             {
-                var psi = new ProcessStartInfo("cmd.exe");
-                psi.UseShellExecute = false;
-                psi.RedirectStandardInput = true;
-                psi.RedirectStandardOutput = true;
-                psi.RedirectStandardError = true;
-                psi.CreateNoWindow = true;
-                try { if (Directory.Exists(currentPath)) psi.WorkingDirectory = currentPath; } catch { }
-
-                shell = new Process();
-                shell.StartInfo = psi;
-                shell.Start();
-
                 Encoding enc = GetOemEncoding();
-                shellIn = new StreamWriter(shell.StandardInput.BaseStream, enc);
-                shellIn.AutoFlush = true;
-
-                var t1 = new Thread(delegate() { ReadLoop(new StreamReader(shell.StandardOutput.BaseStream, enc)); });
-                t1.IsBackground = true;
-                t1.Start();
-                var t2 = new Thread(delegate() { ReadLoop(new StreamReader(shell.StandardError.BaseStream, enc)); });
-                t2.IsBackground = true;
-                t2.Start();
-
-                shell.EnableRaisingEvents = true;
-                int shellPid = shell.Id;
-                shell.Exited += (s, e) =>
+                bool nonElevatedUsed = false;
+                if (AutoStart.IsElevated())
                 {
-                    // The notice makes sense only while this process is still the
-                    // current shell — after Stop it fires during the restart and
-                    // would claim an exit that has already been handled.
-                    bool current = false;
-                    try { current = shell != null && shell.Id == shellPid; } catch { }
-                    if (current) Ui(delegate { AppendConsole(Loc.S("[console process exited - press Restart]", "[процесс консоли завершён — нажмите «Перезапуск»]"), dimColor); });
-                };
+                    nonElevatedUsed = TryStartNonElevatedShell(myGen, enc);
+                }
+
+                if (!nonElevatedUsed)
+                {
+                    var psi = new ProcessStartInfo("cmd.exe");
+                    psi.UseShellExecute = false;
+                    psi.RedirectStandardInput = true;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    psi.CreateNoWindow = true;
+                    try { if (Directory.Exists(currentPath)) psi.WorkingDirectory = currentPath; } catch { }
+
+                    shell = new Process();
+                    shell.StartInfo = psi;
+                    shell.Start();
+
+                    shellIn = new StreamWriter(shell.StandardInput.BaseStream, enc);
+                    shellIn.AutoFlush = true;
+
+                    var t1 = new Thread(delegate() { ReadLoop(new StreamReader(shell.StandardOutput.BaseStream, enc)); });
+                    t1.IsBackground = true;
+                    t1.Start();
+                    var t2 = new Thread(delegate() { ReadLoop(new StreamReader(shell.StandardError.BaseStream, enc)); });
+                    t2.IsBackground = true;
+                    t2.Start();
+
+                    shell.EnableRaisingEvents = true;
+                    int shellPid = shell.Id;
+                    shell.Exited += (s, e) =>
+                    {
+                        bool current = false;
+                        try { current = shellGeneration == myGen && shell != null && shell.Id == shellPid; } catch { }
+                        if (current) Ui(delegate { AppendConsole(Loc.S("[console process exited - press Restart]", "[процесс консоли завершён — нажмите «Перезапуск»]"), dimColor); });
+                    };
+                }
 
                 if (Directory.Exists(currentPath)) SendCmd("cd /d \"" + currentPath + "\"");
-                AppendConsole(Loc.S("Tilettes console · ", "Консоль Плиточек · ") + currentPath, dimColor);
+                string modeSuffix = "";
+                if (AutoStart.IsElevated())
+                {
+                    modeSuffix = nonElevatedUsed
+                        ? Loc.S(" [standard user]", " [обычный пользователь]")
+                        : Loc.S(" [ADMIN fallback]", " [АДМИН — резервный запуск]");
+                }
+                AppendConsole(Loc.S("Tilettes console · ", "Консоль Плиточек · ") + currentPath + modeSuffix, dimColor);
                 AppendConsole(PromptText(), accentColor);
             }
             catch (Exception ex)
@@ -2391,8 +2565,22 @@ namespace WinPanel
 
         private void StopShell()
         {
+            shellGeneration++;
             try { if (shellIn != null) shellIn.Dispose(); } catch { }
             shellIn = null;
+            try { if (pipeIn != null) pipeIn.Dispose(); } catch { }
+            pipeIn = null;
+            try { if (pipeOut != null) pipeOut.Dispose(); } catch { }
+            pipeOut = null;
+            try { if (pipeErr != null) pipeErr.Dispose(); } catch { }
+            pipeErr = null;
+            var h = helperProc;
+            helperProc = null;
+            if (h != null)
+            {
+                try { h.Terminate(); } catch { }
+                try { h.Dispose(); } catch { }
+            }
             try { if (shell != null && !shell.HasExited) shell.Kill(); } catch { }
             try { if (shell != null) shell.Dispose(); } catch { }
             shell = null;
@@ -2410,9 +2598,7 @@ namespace WinPanel
         // silent one can be closed by hand.
         private void StopConsoleCommand()
         {
-            bool dead = true;
-            try { dead = shell == null || shell.HasExited; } catch { dead = true; }
-            if (dead) return;
+            if (!IsShellAlive()) return;
             StopShell();
             AppendConsole(Loc.S("[stopped]", "[остановлено]"), dimColor);
             StartShell();
@@ -2666,10 +2852,7 @@ namespace WinPanel
 
         private void SyncShellDir()
         {
-            if (shell == null) return;
-            bool dead = true;
-            try { dead = shell.HasExited; } catch { dead = true; }
-            if (dead) return;
+            if (!IsShellAlive()) return;
             SendCmd("cd /d \"" + currentPath + "\"");
         }
 
@@ -2687,9 +2870,7 @@ namespace WinPanel
             if (cmd.Length == 0) return;
             cmdHistory.Add(cmd);
             cmdHistoryPos = cmdHistory.Count;
-            bool dead = true;
-            try { dead = shell == null || shell.HasExited; } catch { dead = true; }
-            if (dead) StartShell();
+            if (!IsShellAlive()) StartShell();
             AppendConsole("> " + cmd, accentColor);
             SendCmd("cd /d \"" + currentPath + "\"");
             SendCmd(cmd);
@@ -2963,6 +3144,50 @@ namespace WinPanel
         private void OpenRealConsole()
         {
             try { ShellLauncher.Start("cmd.exe", "/k cd /d \"" + currentPath + "\""); } catch { }
+        }
+
+        // Owner-draw ListBox that skips erasing rows in WM_ERASEBKGND (only the
+        // empty strip below the last item is cleared), eliminating hover flicker.
+        private class BufferedListBox : ListBox
+        {
+            public BufferedListBox()
+            {
+                this.SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                const int WM_ERASEBKGND = 0x0014;
+                if (m.Msg == WM_ERASEBKGND)
+                {
+                    if (m.WParam != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            using (var g = Graphics.FromHdc(m.WParam))
+                            {
+                                Rectangle client = this.ClientRectangle;
+                                int startY = 0;
+                                if (this.Items.Count > 0)
+                                {
+                                    Rectangle last = this.GetItemRectangle(this.Items.Count - 1);
+                                    startY = last.Bottom;
+                                    if (startY < 0) startY = 0;
+                                }
+                                if (startY < client.Bottom)
+                                {
+                                    using (var br = new SolidBrush(this.BackColor))
+                                        g.FillRectangle(br, client.Left, startY, client.Width, client.Bottom - startY);
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                    m.Result = (IntPtr)1;
+                    return;
+                }
+                base.WndProc(ref m);
+            }
         }
 
         // The title bar and the bottom hint cover the very edge of the form; these
