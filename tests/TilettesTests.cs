@@ -44,6 +44,7 @@ namespace WinPanel.Tests
                 Group(filter, "TestRecordsRoundTrip", TestRecordsRoundTrip);
                 Group(filter, "TestZipRoundTrip", TestZipRoundTrip);
                 Group(filter, "TestDataGuard", TestDataGuard);
+                Group(filter, "TestSettingsRoundTrip", TestSettingsRoundTrip);
                 if (RunExtraSuites(filter) > 0) anyGroupRun = true;
             }
             finally
@@ -943,6 +944,202 @@ namespace WinPanel.Tests
             catch { threw = true; }
             Check("DataGuard: null path and exception safe", !threw, "");
             Check("DataGuard: null path returns false", !result, "result=" + result);
+        }
+
+        // Level 2, step 2.5: settings.ini save/load round trip, legacy and
+        // corrupted keys, and the first-start fit on a small work area.
+        private static void TestSettingsRoundTrip()
+        {
+            // --- 1. Round trip with non-default values ---
+            Settings s = new Settings();
+            s.StartupWidth = 1234;
+            s.StartupHeight = 777;
+            s.WindowX = 10;
+            s.WindowY = 20;
+            s.HotkeyShow = "Ctrl+Alt+J";
+            s.GridColumns = 20;
+            s.GridRows = 12;
+            s.Language = "de";
+            s.SearchLangPair = "en";
+            s.FolderConsolePreset = "cmd";
+            s.FolderConsole = @"C:\Windows\System32\cmd.exe";
+            s.FolderOpenPreset = "notepad";
+            s.FolderOpenProgram = @"C:\tools\x.exe";
+            s.ActiveTab = "Games";
+            s.ShowTabName = "Tab!";
+            s.TrayIconAlways = false;
+            s.EditMode = false;
+            s.SearchFuzzyLevel = 1;
+            s.FontItemsName = "Arial";
+            s.FontItemsSize = 18;
+            s.LastBackupDate = "2026-01-02";
+
+            string path = Path.Combine(tempDir, "settings.ini");
+            s.Save(path);
+            Check("Settings: Save writes file", File.Exists(path), path);
+
+            Settings back = Settings.Load(path);
+            Check("Settings: round trip StartupWidth", back.StartupWidth == 1234,
+                "w=" + back.StartupWidth);
+            Check("Settings: round trip StartupHeight", back.StartupHeight == 777,
+                "h=" + back.StartupHeight);
+            Check("Settings: round trip WindowX", back.WindowX == 10, "x=" + back.WindowX);
+            Check("Settings: round trip WindowY", back.WindowY == 20, "y=" + back.WindowY);
+            CheckEq("Settings: round trip HotkeyShow", "Ctrl+Alt+J", back.HotkeyShow);
+            Check("Settings: round trip GridColumns", back.GridColumns == 20,
+                "cols=" + back.GridColumns);
+            Check("Settings: round trip GridRows", back.GridRows == 12,
+                "rows=" + back.GridRows);
+            CheckEq("Settings: round trip Language", "de", back.Language);
+            CheckEq("Settings: round trip SearchLangPair", "en", back.SearchLangPair);
+            CheckEq("Settings: round trip FolderConsolePreset", "cmd", back.FolderConsolePreset);
+            CheckEq("Settings: round trip FolderConsole", @"C:\Windows\System32\cmd.exe",
+                back.FolderConsole);
+            CheckEq("Settings: round trip FolderOpenPreset", "notepad", back.FolderOpenPreset);
+            CheckEq("Settings: round trip FolderOpenProgram", @"C:\tools\x.exe",
+                back.FolderOpenProgram);
+            CheckEq("Settings: round trip ActiveTab", "Games", back.ActiveTab);
+            CheckEq("Settings: round trip ShowTabName", "Tab!", back.ShowTabName);
+            Check("Settings: round trip TrayIconAlways", !back.TrayIconAlways, "");
+            Check("Settings: round trip EditMode", !back.EditMode, "");
+            Check("Settings: round trip SearchFuzzyLevel", back.SearchFuzzyLevel == 1,
+                "level=" + back.SearchFuzzyLevel);
+            CheckEq("Settings: round trip FontItemsName", "Arial", back.FontItemsName);
+            Check("Settings: round trip FontItemsSize", back.FontItemsSize == 18,
+                "size=" + back.FontItemsSize);
+            CheckEq("Settings: round trip LastBackupDate", "2026-01-02", back.LastBackupDate);
+
+            // --- 2. Missing file: factory defaults ---
+            Settings def = Settings.Load(Path.Combine(tempDir, "no_such_settings.ini"));
+            Check("Settings: missing file default width", def.StartupWidth == 900,
+                "w=" + def.StartupWidth);
+            CheckEq("Settings: missing file default language", "ru", def.Language);
+            Check("Settings: missing file default grid", def.GridColumns == 16 && def.GridRows == 16,
+                "cols=" + def.GridColumns + " rows=" + def.GridRows);
+
+            // --- 3. Legacy ini without the newer keys ---
+            string legacy = Path.Combine(tempDir, "legacy.ini");
+            File.WriteAllLines(legacy, new string[]
+            {
+                "[Settings]",
+                "HotkeyShow=Ctrl+J",
+                "StartupWidth=640",
+                "HotkeyWin=true",
+                "Language=fr"
+            });
+            Settings old = Settings.Load(legacy);
+            Check("Settings: legacy keeps known key", old.HotkeyShow == "Ctrl+J",
+                "hk=" + old.HotkeyShow);
+            Check("Settings: legacy width applied", old.StartupWidth == 640,
+                "w=" + old.StartupWidth);
+            Check("Settings: legacy keeps default height", old.StartupHeight == 800,
+                "h=" + old.StartupHeight);
+            Check("Settings: legacy keeps default grid", old.GridColumns == 16,
+                "cols=" + old.GridColumns);
+            // Missing FolderConsolePreset/FolderOpenPreset keys stay at defaults.
+            Check("Settings: legacy folder presets default",
+                old.FolderConsolePreset == "" && old.FolderOpenPreset == "",
+                "'" + old.FolderConsolePreset + "'/'" + old.FolderOpenPreset + "'");
+            // v0.6.6 migration: no HotkeyStartClick key + HotkeyWin=true -> true.
+            Check("Settings: legacy HotkeyStartClick follows HotkeyWin",
+                old.HotkeyStartClick, "value=" + old.HotkeyStartClick);
+            CheckEq("Settings: legacy Language applied", "fr", old.Language);
+            // Unknown SearchLangPair falls back to the language.
+            CheckEq("Settings: legacy SearchLangPair falls back", "fr", old.SearchLangPair);
+
+            // --- 4. Corrupted int/bool values fall back to safe defaults ---
+            string broken = Path.Combine(tempDir, "broken.ini");
+            File.WriteAllLines(broken, new string[]
+            {
+                "[Settings]",
+                "StartupWidth=abc",
+                "AutoStart=maybe",
+                "EditModeState=7",
+                "AuraTransparency=250",
+                "BackupDays=999",
+                "LabelAlign2Rows=5",
+                "Language=xx",
+                "SearchLangPair=yy",
+                "GridExtraRows=-5"
+            });
+            Settings heal = null;
+            bool threw = false;
+            try { heal = Settings.Load(broken); }
+            catch { threw = true; }
+            Check("Settings: corrupted ini no throw", !threw, "");
+            if (!threw && heal != null)
+            {
+                Check("Settings: bad int keeps default width", heal.StartupWidth == 900,
+                    "w=" + heal.StartupWidth);
+                Check("Settings: bad bool keeps default AutoStart", !heal.AutoStart, "");
+                Check("Settings: out-of-range EditModeState keeps default",
+                    heal.EditModeState == 1, "state=" + heal.EditModeState);
+                Check("Settings: AuraTransparency clamped to 100",
+                    heal.AuraTransparency == 100, "v=" + heal.AuraTransparency);
+                Check("Settings: BackupDays clamped to 365",
+                    heal.BackupDays == 365, "v=" + heal.BackupDays);
+                Check("Settings: GridExtraRows clamped to 0",
+                    heal.GridExtraRows == 0, "v=" + heal.GridExtraRows);
+                Check("Settings: out-of-range LabelAlign2Rows keeps default",
+                    heal.LabelAlign2Rows == 1, "v=" + heal.LabelAlign2Rows);
+                CheckEq("Settings: unsupported Language keeps default", "ru", heal.Language);
+                CheckEq("Settings: unsupported SearchLangPair follows language", "ru",
+                    heal.SearchLangPair);
+            }
+            else
+            {
+                Check("Settings: corrupted ini details skipped", false,
+                    heal == null ? "null" : "unexpected success path");
+            }
+
+            // --- 5. FitFirstStartToScreen on a small work area ---
+            Settings fit = new Settings(); // factory 900x800 at (100,100), 16x16 grid
+            Settings.FitFirstStartToScreen(fit, new System.Drawing.Rectangle(0, 0, 800, 600));
+            Check("Settings: fit keeps aspect inside work area",
+                fit.WindowY + fit.StartupHeight <= 600 - 24,
+                "y=" + fit.WindowY + " h=" + fit.StartupHeight);
+            Check("Settings: fit keeps window inside horizontally",
+                fit.WindowX + fit.StartupWidth <= 800 - 8,
+                "x=" + fit.WindowX + " w=" + fit.StartupWidth);
+            Check("Settings: fit shrinks the factory size",
+                fit.StartupWidth < 900 && fit.StartupHeight < 800,
+                "w=" + fit.StartupWidth + " h=" + fit.StartupHeight);
+            Check("Settings: fit keeps minimum size",
+                fit.StartupWidth >= 700 && fit.StartupHeight >= 560,
+                "w=" + fit.StartupWidth + " h=" + fit.StartupHeight);
+            Check("Settings: fit trims grid rows and columns",
+                fit.GridRows < 16 && fit.GridColumns < 16,
+                "rows=" + fit.GridRows + " cols=" + fit.GridColumns);
+            Check("Settings: fit keeps grid at least 10x10",
+                fit.GridRows >= 10 && fit.GridColumns >= 10,
+                "rows=" + fit.GridRows + " cols=" + fit.GridColumns);
+
+            // A big work area leaves the factory size alone.
+            Settings big = new Settings();
+            Settings.FitFirstStartToScreen(big, new System.Drawing.Rectangle(0, 0, 1920, 1080));
+            Check("Settings: fit no-op on big screen",
+                big.StartupWidth == 900 && big.StartupHeight == 800 &&
+                big.WindowX == 100 && big.WindowY == 100 &&
+                big.GridRows == 16 && big.GridColumns == 16,
+                "w=" + big.StartupWidth + " h=" + big.StartupHeight);
+
+            // A degenerate work area must not throw or resize anything.
+            Settings zero = new Settings();
+            bool fitThrew = false;
+            try { Settings.FitFirstStartToScreen(zero, new System.Drawing.Rectangle(0, 0, 0, 0)); }
+            catch { fitThrew = true; }
+            Check("Settings: fit degenerate area safe", !fitThrew &&
+                zero.StartupWidth == 900 && zero.StartupHeight == 800,
+                "w=" + zero.StartupWidth + " h=" + zero.StartupHeight);
+
+            // A moderate laptop screen: whatever it does, the window must fit.
+            Settings laptop = new Settings();
+            Settings.FitFirstStartToScreen(laptop, new System.Drawing.Rectangle(0, 0, 1024, 768));
+            Check("Settings: fit laptop area contains window",
+                laptop.WindowY + laptop.StartupHeight <= 768 - 24 &&
+                laptop.WindowX + laptop.StartupWidth <= 1024 - 8,
+                "x=" + laptop.WindowX + " y=" + laptop.WindowY +
+                " w=" + laptop.StartupWidth + " h=" + laptop.StartupHeight);
         }
 
         private static void TestMiniExplorerHelpers()
