@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.4.2 - 2026-12-23
+
+- **Non-elevated Mini Explorer console & external console presets**: when Tilettes runs as Administrator, Mini Explorer's embedded shell now runs through a non-elevated `--console-host` helper via named pipes (`CreateProcessWithTokenW`), and external consoles launched on `Ctrl+click` (LMB/RMB) or Mini Explorer's **New window** button also launch without admin rights. Added presets in Settings (**Folders**) for **Mini Explorer**, **CMD**, **PowerShell**, **Windows Terminal**, **Total Commander**, and **Custom console...** with customizable `.exe` path, folder arguments (`%1`), inline existence status, and validation on Save.
+- **Total Commander folder manager preset & safer `.lnk` folder detection**: added **Total Commander** preset for opening disk folders on left-click (`FolderOpenProgram`), preserved long/quoted INI values via `IniFile.ReadRaw`, and hardened `.lnk` folder resolution (`ResolveShortcutFolder` + `PanelSearch.ResolveTargetStrict`) so regular app/file/UWP shortcuts are never misclassified as folders and `D:\folder` paths never fall back to `D:\`.
+- **Drag-and-drop when running as Administrator (UIPI)**: added `ElevatedDropTarget` using `WM_DROPFILES` + `ChangeWindowMessageFilterEx` so dragging shortcuts/files from non-elevated Explorer onto elevated Tilettes works without elevating Explorer.
+- **Mini Explorer UI fixes**: eliminated hover flicker in `bookmarksList` and `fileList` using a Win32 screen-compatible memory DC that preserves sharp ClearType text.
+- **Settings dialog polish**: removed `WS_EX_COMPOSITED` for smooth crisp text scrolling; prevented mouse wheel over `ComboBox`/`NumericUpDown`/`TrackBar` from accidentally changing settings while scrolling (open dropdowns keep normal wheel scrolling); unified and word-wrapped hover tooltips to prevent truncation; added a **Copy all settings** button at the bottom that copies all sections, values, and tooltips to the clipboard (handy for LLM lookup).
+- **Tests & docs**: added the minimum+ unit test suite (`tests/TilettesTests.cs`, 108 checks), tiered test roadmap (`docs/TEST_PLAN.md`), and optimization plan.
+
+**Full Changelog**: https://github.com/AlexNoVibe/Tilettes/compare/v1.4.1...v1.4.2
+
 ## v1.4.1 - 2026-12-20
 
 - **Non-elevated app launching when Tilettes runs as Administrator**: added `ShellLauncher` (`CreateProcessWithTokenW` using `explorer.exe`'s desktop token + `--shell-exec` helper) so all normal launches (tiles, folders, MiniExplorer, UWP fallbacks, URLs, and native context menu `open`) run with standard user privileges, while explicit **Run as administrator** (`runas`) triggers a real UAC prompt. Non-elevated Tilettes keeps its direct `Process.Start` path unchanged.
