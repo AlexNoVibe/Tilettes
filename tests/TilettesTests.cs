@@ -42,6 +42,7 @@ namespace WinPanel.Tests
                 Group(filter, "TestLocalizationTables", TestLocalizationTables);
                 Group(filter, "TestSearchCore", TestSearchCore);
                 Group(filter, "TestRecordsRoundTrip", TestRecordsRoundTrip);
+                Group(filter, "TestZipRoundTrip", TestZipRoundTrip);
                 if (RunExtraSuites(filter) > 0) anyGroupRun = true;
             }
             finally
@@ -702,6 +703,197 @@ namespace WinPanel.Tests
         {
             if (r == null || r.Tabs == null || r.Tabs.Count == 0) return "<none>";
             return r.Tabs[0].Name;
+        }
+
+        // Level 2, step 2.3: ZipWriter/ZipReader round trip and backup validation.
+        private static void TestZipRoundTrip()
+        {
+            string aPath = Path.Combine(tempDir, "a.txt");
+            string bPath = Path.Combine(tempDir, "b.txt");
+            string subDir = Path.Combine(tempDir, "sub");
+            Directory.CreateDirectory(subDir);
+            string cPath = Path.Combine(subDir, "c.txt");
+
+            File.WriteAllText(aPath, "hello world", Encoding.ASCII);
+            File.WriteAllBytes(bPath, Encoding.UTF8.GetBytes("привет мир, Tilettes!"));
+            File.WriteAllText(cPath, "nested content 12345", Encoding.UTF8);
+
+            string zipPath = Path.Combine(tempDir, "backup.zip");
+            var pairs = new List<KeyValuePair<string, string>>();
+            pairs.Add(new KeyValuePair<string, string>("a.txt", aPath));
+            pairs.Add(new KeyValuePair<string, string>("b.txt", bPath));
+            pairs.Add(new KeyValuePair<string, string>("sub/c.txt", cPath));
+            // Missing source must be skipped, not fail the archive.
+            pairs.Add(new KeyValuePair<string, string>("gone.txt", Path.Combine(tempDir, "no_such_file.txt")));
+
+            bool created = ZipWriter.Create(zipPath, pairs);
+            Check("Zip: Create returns true", created, "");
+            Check("Zip: archive exists", File.Exists(zipPath), zipPath);
+
+            List<ZipReader.Entry> entries = ZipReader.List(zipPath);
+            Check("Zip: entry count (missing source skipped)", entries.Count == 3,
+                "count=" + entries.Count);
+            Check("Zip: entry names use forward slashes",
+                ContainsEntry(entries, "a.txt") && ContainsEntry(entries, "b.txt") &&
+                ContainsEntry(entries, "sub/c.txt"),
+                EntryNames(entries));
+            Check("Zip: no entry for missing source", !ContainsEntry(entries, "gone.txt"), EntryNames(entries));
+
+            // Extract byte-for-byte, including the cyrillic file and the nested folder.
+            string outDir = Path.Combine(tempDir, "out");
+            ExtractAndCompare(zipPath, entries, "a.txt", aPath, outDir);
+            ExtractAndCompare(zipPath, entries, "b.txt", bPath, outDir);
+            ExtractAndCompare(zipPath, entries, "sub/c.txt", cPath, outDir);
+            Check("Zip: nested extract lands in subfolder",
+                File.Exists(Path.Combine(outDir, "sub", "c.txt")), outDir);
+
+            // Sizes reported by the central directory match the sources.
+            Check("Zip: reported size of ascii entry", EntrySize(entries, "a.txt") == 11,
+                "size=" + EntrySize(entries, "a.txt"));
+            Check("Zip: reported size of unicode entry",
+                EntrySize(entries, "b.txt") == Encoding.UTF8.GetByteCount("привет мир, Tilettes!"),
+                "size=" + EntrySize(entries, "b.txt"));
+
+            // CRC32 of the standard check vector "123456789" is 0xCBF43926.
+            CheckEq("Zip: Crc32 check vector", "CBF43926",
+                ZipWriter.Crc32(Encoding.ASCII.GetBytes("123456789"), 9).ToString("X8"));
+            CheckEq("Zip: Crc32 empty", "00000000",
+                ZipWriter.Crc32(new byte[0], 0).ToString("X8"));
+
+            // EOCD detection on a real archive and on garbage.
+            byte[] zipBytes = File.ReadAllBytes(zipPath);
+            Check("Zip: FindEocd locates real archive", ZipReader.FindEocd(zipBytes) >= 0,
+                "pos=" + ZipReader.FindEocd(zipBytes));
+            byte[] garbage = Encoding.ASCII.GetBytes("this is definitely not a zip file at all");
+            CheckEq("Zip: FindEocd rejects garbage", "-1", ZipReader.FindEocd(garbage).ToString());
+
+            // Garbage archive: List signals an error instead of hanging or crashing.
+            string garbageZip = Path.Combine(tempDir, "garbage.zip");
+            File.WriteAllBytes(garbageZip, garbage);
+            bool threw = false;
+            string msg = "";
+            try { ZipReader.List(garbageZip); }
+            catch (Exception ex) { threw = true; msg = ex.GetType().Name; }
+            Check("Zip: List rejects garbage archive", threw, msg);
+
+            // Truncated archive: same, promptly.
+            string truncated = Path.Combine(tempDir, "truncated.zip");
+            byte[] cut = new byte[zipBytes.Length / 2];
+            Array.Copy(zipBytes, cut, cut.Length);
+            File.WriteAllBytes(truncated, cut);
+            threw = false; msg = "";
+            try { ZipReader.List(truncated); }
+            catch (Exception ex) { threw = true; msg = ex.GetType().Name; }
+            Check("Zip: List rejects truncated archive", threw, msg);
+
+            // Corrupting the local header signature must fail the extract with an
+            // error (the central directory is still readable, so List succeeds).
+            string badHeader = Path.Combine(tempDir, "badheader.zip");
+            byte[] damaged = (byte[])zipBytes.Clone();
+            damaged[0] = 0x00;
+            File.WriteAllBytes(badHeader, damaged);
+            List<ZipReader.Entry> damagedEntries = ZipReader.List(badHeader);
+            Check("Zip: List survives damaged local header", damagedEntries.Count == 3,
+                "count=" + damagedEntries.Count);
+            threw = false; msg = "";
+            try { ZipReader.Extract(badHeader, damagedEntries[0], Path.Combine(tempDir, "never.bin")); }
+            catch (Exception ex) { threw = true; msg = ex.GetType().Name; }
+            Check("Zip: Extract signals damaged entry", threw, msg);
+            Check("Zip: Extract wrote nothing on failure", !File.Exists(Path.Combine(tempDir, "never.bin")), "");
+
+            // ValidateBackupZip: a real Tilettes backup passes, others are rejected.
+            string ownRecords = Path.Combine(tempDir, "records.xml");
+            if (!File.Exists(ownRecords)) File.WriteAllText(ownRecords, "<records/>", Encoding.UTF8);
+            string goodZip = Path.Combine(tempDir, "good_backup.zip");
+            var backupPairs = new List<KeyValuePair<string, string>>();
+            backupPairs.Add(new KeyValuePair<string, string>("records.xml", ownRecords));
+            Check("Zip: Create backup archive", ZipWriter.Create(goodZip, backupPairs), goodZip);
+            string okReason = BackupManager.ValidateBackupZip(goodZip);
+            Check("Zip: ValidateBackupZip accepts records.xml", okReason == null, okReason ?? "null");
+
+            string settingsZip = Path.Combine(tempDir, "settings_backup.zip");
+            var settingsPairs = new List<KeyValuePair<string, string>>();
+            settingsPairs.Add(new KeyValuePair<string, string>("settings.ini", aPath));
+            Check("Zip: Create settings archive", ZipWriter.Create(settingsZip, settingsPairs), settingsZip);
+            okReason = BackupManager.ValidateBackupZip(settingsZip);
+            Check("Zip: ValidateBackupZip accepts settings.ini", okReason == null, okReason ?? "null");
+
+            string foreignZip = Path.Combine(tempDir, "foreign.zip");
+            var foreignPairs = new List<KeyValuePair<string, string>>();
+            foreignPairs.Add(new KeyValuePair<string, string>("readme.txt", aPath));
+            Check("Zip: Create foreign archive", ZipWriter.Create(foreignZip, foreignPairs), foreignZip);
+            string reject = BackupManager.ValidateBackupZip(foreignZip);
+            Check("Zip: ValidateBackupZip rejects foreign archive",
+                reject != null && reject.Length > 0, reject ?? "null");
+
+            reject = BackupManager.ValidateBackupZip(garbageZip);
+            Check("Zip: ValidateBackupZip rejects unreadable archive",
+                reject != null && reject.Length > 0, reject ?? "null");
+
+            reject = BackupManager.ValidateBackupZip(Path.Combine(tempDir, "missing.zip"));
+            Check("Zip: ValidateBackupZip handles missing file",
+                reject != null && reject.Length > 0, reject ?? "null");
+        }
+
+        private static bool ContainsEntry(List<ZipReader.Entry> entries, string name)
+        {
+            foreach (ZipReader.Entry e in entries)
+                if (e.Name == name) return true;
+            return false;
+        }
+
+        private static long EntrySize(List<ZipReader.Entry> entries, string name)
+        {
+            foreach (ZipReader.Entry e in entries)
+                if (e.Name == name) return e.Size;
+            return -1;
+        }
+
+        private static string EntryNames(List<ZipReader.Entry> entries)
+        {
+            var sb = new StringBuilder();
+            foreach (ZipReader.Entry e in entries)
+            {
+                if (sb.Length > 0) sb.Append(",");
+                sb.Append(e.Name);
+            }
+            return sb.ToString();
+        }
+
+        private static void ExtractAndCompare(string zipPath, List<ZipReader.Entry> entries,
+            string name, string sourcePath, string outDir)
+        {
+            ZipReader.Entry target = null;
+            foreach (ZipReader.Entry e in entries)
+                if (e.Name == name) { target = e; break; }
+            if (target == null)
+            {
+                Check("Zip: extract " + name, false, "entry not found");
+                return;
+            }
+            string dest = Path.Combine(outDir, name.Replace('/', Path.DirectorySeparatorChar));
+            try
+            {
+                ZipReader.Extract(zipPath, target, dest);
+            }
+            catch (Exception ex)
+            {
+                Check("Zip: extract " + name, false, ex.GetType().Name + ": " + ex.Message);
+                return;
+            }
+            byte[] expected = File.ReadAllBytes(sourcePath);
+            byte[] actual = File.ReadAllBytes(dest);
+            Check("Zip: extracted bytes match " + name, BytesEqual(expected, actual),
+                "expected=" + expected.Length + " actual=" + actual.Length);
+        }
+
+        private static bool BytesEqual(byte[] a, byte[] b)
+        {
+            if (a == null || b == null) return a == b;
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+                if (a[i] != b[i]) return false;
+            return true;
         }
 
         private static void TestMiniExplorerHelpers()
