@@ -42,7 +42,7 @@ try {
     }
     Write-Host "BUILD x64=OK"
 
-    $asm = [System.Reflection.Assembly]::LoadFrom($dllTest)
+    $asm = [System.Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes($dllTest))
     $runner = $asm.GetType("WinPanel.Tests.Runner")
     if ($Filter -ne "") {
         $runAll = $runner.GetMethod("RunAll", [Type[]]@([string]))
