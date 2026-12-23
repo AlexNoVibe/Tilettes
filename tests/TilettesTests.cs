@@ -41,6 +41,7 @@ namespace WinPanel.Tests
                 Group(filter, "TestConsoleHostPrefixValidation", TestConsoleHostPrefixValidation);
                 Group(filter, "TestLocalizationTables", TestLocalizationTables);
                 Group(filter, "TestSearchCore", TestSearchCore);
+                Group(filter, "TestRecordsRoundTrip", TestRecordsRoundTrip);
                 if (RunExtraSuites(filter) > 0) anyGroupRun = true;
             }
             finally
@@ -556,6 +557,151 @@ namespace WinPanel.Tests
         private static List<string> MakeList(params string[] values)
         {
             return new List<string>(values);
+        }
+
+        // Level 2, step 2.2: records.xml save/load round trip and corruption handling.
+        private static void TestRecordsRoundTrip()
+        {
+            string path = Path.Combine(tempDir, "records.xml");
+
+            Records r = new Records();
+            TabData tab1 = new TabData();
+            tab1.Name = "Рабочий стол";
+            tab1.IsGridLayout = true;
+            ShortcutItem item1 = new ShortcutItem();
+            item1.Name = "Блокнот";
+            item1.Path = @"C:\Windows\notepad.exe";
+            item1.GridX = 2;
+            item1.GridY = 3;
+            item1.Size = 2;
+            item1.ShortDescription = "заметки";
+            ShortcutItem item2 = new ShortcutItem();
+            item2.Name = "Проводник";
+            item2.Path = @"C:\Windows\explorer.exe";
+            item2.GridX = -1;
+            item2.GridY = -1;
+            item2.Size = 4;
+            item2.IsFolder = true;
+            tab1.Items.Add(item1);
+            tab1.Items.Add(item2);
+
+            TabData tab2 = new TabData();
+            tab2.Name = "Игры";
+            tab2.IsGridLayout = false;
+            tab2.Kind = "startmenu";
+            ShortcutItem item3 = new ShortcutItem();
+            item3.Name = "Калькулятор";
+            item3.Path = "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+            item3.IsUwp = true;
+            tab2.Items.Add(item3);
+
+            r.Tabs.Add(tab1);
+            r.Tabs.Add(tab2);
+
+            TileGroup grp = new TileGroup();
+            grp.Name = "Работа";
+            grp.X = 1;
+            grp.Y = 2;
+            grp.W = 4;
+            grp.H = 2;
+            tab1.EnsureGroups().Add(grp);
+
+            r.Save(path);
+            Check("Records: Save writes file", File.Exists(path), path);
+
+            Records back = Records.Load(path);
+            bool twoTabs = back != null && back.Tabs.Count == 2;
+            Check("Records: Load returns 2 tabs", twoTabs,
+                "count=" + (back == null ? -1 : back.Tabs.Count));
+            if (twoTabs)
+            {
+            CheckEq("Records: tab1 name", "Рабочий стол", back.Tabs[0].Name);
+            Check("Records: tab1 layout flag", back.Tabs[0].IsGridLayout, "");
+            CheckEq("Records: tab2 name", "Игры", back.Tabs[1].Name);
+            CheckEq("Records: tab2 kind", "startmenu", back.Tabs[1].Kind);
+            Check("Records: tab2 free layout", !back.Tabs[1].IsGridLayout, "");
+
+            Check("Records: item count preserved", back.Tabs[0].Items.Count == 2,
+                "count=" + back.Tabs[0].Items.Count);
+            Check("Records: tab2 item count preserved", back.Tabs[1].Items.Count == 1,
+                "count=" + back.Tabs[1].Items.Count);
+            if (back.Tabs[0].Items.Count == 2 && back.Tabs[1].Items.Count == 1)
+            {
+            CheckEq("Records: cyrillic name preserved", "Блокнот", back.Tabs[0].Items[0].Name);
+            CheckEq("Records: path preserved", @"C:\Windows\notepad.exe", back.Tabs[0].Items[0].Path);
+            CheckEq("Records: GridX preserved", "2", back.Tabs[0].Items[0].GridX.ToString());
+            CheckEq("Records: GridY preserved", "3", back.Tabs[0].Items[0].GridY.ToString());
+            CheckEq("Records: Size preserved", "2", back.Tabs[0].Items[0].Size.ToString());
+            CheckEq("Records: description preserved", "заметки", back.Tabs[0].Items[0].ShortDescription);
+            CheckEq("Records: default Size", "2", new ShortcutItem().Size.ToString());
+            CheckEq("Records: default GridX", "-1", new ShortcutItem().GridX.ToString());
+
+            CheckEq("Records: uwp item name", "Калькулятор", back.Tabs[1].Items[0].Name);
+            Check("Records: uwp flag preserved", back.Tabs[1].Items[0].IsUwp, "");
+            Check("Records: folder flag preserved", back.Tabs[0].Items[1].IsFolder, "");
+            }
+            else
+            {
+                Check("Records: item details skipped", false,
+                    "tab1=" + back.Tabs[0].Items.Count + " tab2=" + back.Tabs[1].Items.Count);
+            }
+
+            List<TileGroup> groups = back.Tabs[0].EnsureGroups();
+            Check("Records: group count", groups.Count == 1, "count=" + groups.Count);
+            if (groups.Count == 1)
+            {
+            CheckEq("Records: group name", "Работа", groups[0].Name);
+            CheckEq("Records: group rect", "1,2,4,2",
+                groups[0].X + "," + groups[0].Y + "," + groups[0].W + "," + groups[0].H);
+            }
+            else
+            {
+                Check("Records: group details skipped", false, "count=" + groups.Count);
+            }
+            }
+            else
+            {
+                Check("Records: round-trip details skipped", false,
+                    "tab count is " + (back == null ? "null" : back.Tabs.Count.ToString()));
+            }
+
+            // EnsureGroups: lazily creates the list and is idempotent.
+            TabData fresh = new TabData();
+            fresh.Groups = null;
+            List<TileGroup> g1 = fresh.EnsureGroups();
+            Check("Records: EnsureGroups creates list", g1 != null && g1.Count == 0, "");
+            Check("Records: EnsureGroups idempotent", object.ReferenceEquals(g1, fresh.EnsureGroups()), "");
+
+            // Missing file: defaults, no DataGuard side effects.
+            string missing = Path.Combine(tempDir, "no_such_records.xml");
+            Records def = Records.Load(missing);
+            Check("Records: missing file gives defaults",
+                def != null && def.Tabs.Count == 1 && def.Tabs[0].Name == "Main",
+                def == null ? "null" : def.Tabs.Count + "/" + RecordTabName(def));
+
+            // Corrupt file: no crash, defaults returned, damaged copy kept aside.
+            string broken = Path.Combine(tempDir, "broken_records.xml");
+            File.WriteAllText(broken, "<bad");
+            Records fromBroken = null;
+            bool threw = false;
+            try { fromBroken = Records.Load(broken); }
+            catch { threw = true; }
+            Check("Records: broken xml no throw", !threw, "");
+            Check("Records: broken xml gives defaults",
+                fromBroken != null && fromBroken.Tabs.Count == 1 && fromBroken.Tabs[0].Name == "Main",
+                fromBroken == null ? "null" : fromBroken.Tabs.Count + "/" + RecordTabName(fromBroken));
+            Check("Records: broken file moved aside", !File.Exists(broken), broken);
+            string[] aside = Directory.GetFiles(tempDir, "broken_records.xml.broken-*");
+            Check("Records: exactly one damaged copy", aside.Length == 1, "count=" + aside.Length);
+            Check("Records: damaged copy keeps content",
+                aside.Length == 1 && File.ReadAllText(aside[0]) == "<bad",
+                aside.Length == 1 ? File.ReadAllText(aside[0]) : "");
+        }
+
+        private static string RecordTabName(Records r)
+        {
+            if (r == null || r.Tabs == null || r.Tabs.Count == 0) return "<none>";
+            return r.Tabs[0].Name;
         }
 
         private static void TestMiniExplorerHelpers()
