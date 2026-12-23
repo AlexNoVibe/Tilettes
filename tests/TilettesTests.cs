@@ -11,27 +11,36 @@ namespace WinPanel.Tests
         private static int passed;
         private static int failed;
         private static readonly List<string> failures = new List<string>();
-        private static string tempDir;
+        internal static string tempDir;
 
         public static int RunAll()
+        {
+            return RunAll(null);
+        }
+
+        // Runs only the groups whose name contains 'filter' (case-insensitive).
+        // Null/empty filter runs everything.
+        public static int RunAll(string filter)
         {
             passed = 0;
             failed = 0;
             failures.Clear();
+            anyGroupRun = false;
 
             tempDir = Path.Combine(Path.GetTempPath(), "tilettes_ut_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
             try
             {
-                TestFolderOpenArgs();
-                TestConsolePresetHelpers();
-                TestSplitCommandTemplate();
-                TestResolveConsoleExecutable();
-                TestIniFileReadRaw();
-                TestLnkParsingAndResolution();
-                TestMiniExplorerHelpers();
-                TestConsoleHostPrefixValidation();
-                TestLocalizationTables();
+                Group(filter, "TestFolderOpenArgs", TestFolderOpenArgs);
+                Group(filter, "TestConsolePresetHelpers", TestConsolePresetHelpers);
+                Group(filter, "TestSplitCommandTemplate", TestSplitCommandTemplate);
+                Group(filter, "TestResolveConsoleExecutable", TestResolveConsoleExecutable);
+                Group(filter, "TestIniFileReadRaw", TestIniFileReadRaw);
+                Group(filter, "TestLnkParsingAndResolution", TestLnkParsingAndResolution);
+                Group(filter, "TestMiniExplorerHelpers", TestMiniExplorerHelpers);
+                Group(filter, "TestConsoleHostPrefixValidation", TestConsoleHostPrefixValidation);
+                Group(filter, "TestLocalizationTables", TestLocalizationTables);
+                if (RunExtraSuites(filter) > 0) anyGroupRun = true;
             }
             finally
             {
@@ -44,10 +53,15 @@ namespace WinPanel.Tests
                 foreach (string f in failures)
                     Console.WriteLine("  FAIL: " + f);
             }
+            if (!string.IsNullOrEmpty(filter) && !anyGroupRun)
+            {
+                Console.WriteLine("No test group matches filter: " + filter);
+                return 1;
+            }
             return failed == 0 ? 0 : 1;
         }
 
-        private static void Check(string name, bool condition, string details)
+        internal static void Check(string name, bool condition, string details)
         {
             if (condition)
             {
@@ -60,10 +74,48 @@ namespace WinPanel.Tests
             }
         }
 
-        private static void CheckEq(string name, string expected, string actual)
+        internal static void CheckEq(string name, string expected, string actual)
         {
             Check(name, string.Equals(expected, actual, StringComparison.Ordinal),
                 "expected=<" + (expected ?? "null") + "> actual=<" + (actual ?? "null") + ">");
+        }
+
+        private static bool anyGroupRun;
+
+        // Discovers extra suites in tests/Tests_*.cs: any public static class
+        // named Tests_* with a public static int RunAll(string filter) method
+        // returning how many of its groups actually ran. Such a suite filters
+        // its own groups with MatchFilter and reports results via Check.
+        private static int RunExtraSuites(string filter)
+        {
+            int ran = 0;
+            Type[] types = Assembly.GetExecutingAssembly().GetTypes();
+            foreach (Type t in types)
+            {
+                if (!t.IsPublic) continue;
+                if (!t.Name.StartsWith("Tests_", StringComparison.Ordinal)) continue;
+                MethodInfo m = t.GetMethod("RunAll",
+                    BindingFlags.Public | BindingFlags.Static, null,
+                    new Type[] { typeof(string) }, null);
+                if (m == null) continue;
+                object r = m.Invoke(null, new object[] { filter });
+                if (r is int) ran += (int)r;
+            }
+            return ran;
+        }
+
+        // Runs a single test group when it matches the filter.
+        private static void Group(string filter, string name, Action body)
+        {
+            if (!MatchFilter(name, filter)) return;
+            anyGroupRun = true;
+            body();
+        }
+
+        internal static bool MatchFilter(string name, string filter)
+        {
+            if (string.IsNullOrEmpty(filter)) return true;
+            return name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static void TestFolderOpenArgs()
