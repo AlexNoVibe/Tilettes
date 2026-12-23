@@ -5379,7 +5379,7 @@ namespace WinPanel
                             {
                                 try
                                 {
-                                    string comRoot = PanelSearch.ResolveTarget(path);
+                                    string comRoot = quiet ? PanelSearch.ResolveTargetStrict(path) : PanelSearch.ResolveTarget(path);
                                     if (!string.IsNullOrEmpty(comRoot))
                                     {
                                         if (File.Exists(comRoot)) return null;
@@ -5402,7 +5402,7 @@ namespace WinPanel
                     }
                     try
                     {
-                        string com = PanelSearch.ResolveTarget(path);
+                        string com = quiet ? PanelSearch.ResolveTargetStrict(path) : PanelSearch.ResolveTarget(path);
                         if (!string.IsNullOrEmpty(com))
                         {
                             if (File.Exists(com)) return null;

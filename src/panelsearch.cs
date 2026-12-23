@@ -82,7 +82,14 @@ namespace WinPanel
         // icon loading to decide whether extraction has to leave the UI thread.
         public static string ResolveTarget(string lnkPath)
         {
-            return ResolveShortcut(lnkPath);
+            return ResolveShortcut(lnkPath, true);
+        }
+
+        // Resolves a .lnk target via binary LinkInfo / WScript.Shell COM only,
+        // without raw-byte UTF-16 directory scanning (safe for LMB launch checks).
+        public static string ResolveTargetStrict(string lnkPath)
+        {
+            return ResolveShortcut(lnkPath, false);
         }
 
         private static MetaEntry GetEntry(ShortcutItem it)
@@ -119,7 +126,7 @@ namespace WinPanel
                     string target = path;
                     if (path.ToLowerInvariant().EndsWith(".lnk"))
                     {
-                        string tp = ResolveShortcut(path);
+                        string tp = ResolveShortcut(path, true);
                         if (!string.IsNullOrEmpty(tp))
                         {
                             target = tp;
@@ -226,19 +233,22 @@ namespace WinPanel
         // .lnk target via the WScript.Shell COM object (reflection, no dynamic).
         // One instance per thread: the COM activation itself costs milliseconds
         // and the automation object is reusable for any number of shortcuts.
-        private static string ResolveShortcut(string lnkPath)
+        private static string ResolveShortcut(string lnkPath, bool allowRawScan)
         {
             string key = lnkPath ?? "";
-            lock (ResolveGate)
+            if (allowRawScan)
             {
-                string hit;
-                if (ResolveCache.TryGetValue(key, out hit)) return hit;
+                lock (ResolveGate)
+                {
+                    string hit;
+                    if (ResolveCache.TryGetValue(key, out hit)) return hit;
+                }
             }
             string cur = lnkPath;
             try { cur = MainForm.ResolveLnkChain(lnkPath); } catch { }
             string target = null;
             try { target = MainForm.ParseLnkLocalBasePath(cur); } catch { }
-            if (string.IsNullOrEmpty(target))
+            if (allowRawScan && string.IsNullOrEmpty(target))
             {
                 try { target = MainForm.ScanUtf16AbsolutePath(File.ReadAllBytes(cur)); }
                 catch { }
@@ -269,10 +279,13 @@ namespace WinPanel
             if (string.IsNullOrEmpty(target) && !string.Equals(cur, lnkPath, StringComparison.OrdinalIgnoreCase))
                 target = cur;
             string resolved = target ?? "";
-            lock (ResolveGate)
+            if (allowRawScan)
             {
-                if (ResolveCache.Count > 4000) ResolveCache.Clear();
-                ResolveCache[key] = resolved;
+                lock (ResolveGate)
+                {
+                    if (ResolveCache.Count > 4000) ResolveCache.Clear();
+                    ResolveCache[key] = resolved;
+                }
             }
             return resolved.Length == 0 ? null : resolved;
         }
