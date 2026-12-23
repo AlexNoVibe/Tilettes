@@ -64,7 +64,7 @@ namespace WinPanel
     private Label lblFolderConsoleExe, lblFolderConsoleArgs, lblFolderConsoleStatus;
     private System.Windows.Forms.Timer folderConsoleStatusTimer;
     private bool loadingFolderConsole;
-    private static readonly string[] FolderConsolePresetKeys = new string[] { "mini", "cmd", "powershell", "wt", "custom" };
+    private static readonly string[] FolderConsolePresetKeys = new string[] { "mini", "cmd", "powershell", "wt", "totalcmd", "custom" };
     private CheckBox chkWinClick;
     private CheckBox chkMoveToDesktop;
 
@@ -538,6 +538,7 @@ namespace WinPanel
             cmbFolderConsole.Items.Add("CMD");
             cmbFolderConsole.Items.Add("PowerShell");
             cmbFolderConsole.Items.Add("Windows Terminal");
+            cmbFolderConsole.Items.Add("Total Commander");
             cmbFolderConsole.Items.Add(Loc.S("Custom console...", "Своя консоль..."));
             Tip(cmbFolderConsole,
                 "Opens on Ctrl+click (left or right) on a folder tile and on \"New window\" in Mini Explorer. External consoles always launch as a standard (non-admin) user.",
@@ -588,9 +589,17 @@ namespace WinPanel
                 cmbFolderConsole.SelectedIndex = initIdx;
                 if (initPreset != "mini")
                 {
-                    if (string.IsNullOrWhiteSpace(initExe) && (initPreset == "cmd" || initPreset == "powershell" || initPreset == "wt"))
+                    if (string.IsNullOrWhiteSpace(initExe) && (initPreset == "cmd" || initPreset == "powershell" || initPreset == "wt" || initPreset == "totalcmd"))
                     {
-                        txtFolderConsoleExe.Text = MainForm.DefaultFolderConsoleExe(initPreset);
+                        if (initPreset == "totalcmd")
+                        {
+                            string tcFound = MainForm.ResolveTotalCommanderExecutable();
+                            txtFolderConsoleExe.Text = !string.IsNullOrEmpty(tcFound) ? tcFound : @"C:\totalcmd\TOTALCMD64.EXE";
+                        }
+                        else
+                        {
+                            txtFolderConsoleExe.Text = MainForm.DefaultFolderConsoleExe(initPreset);
+                        }
                         txtFolderConsoleArgs.Text = MainForm.DefaultFolderConsoleArgs(initPreset);
                     }
                     else
@@ -622,6 +631,12 @@ namespace WinPanel
                 {
                     txtFolderConsoleExe.Text = "";
                     txtFolderConsoleArgs.Text = "";
+                }
+                else if (key == "totalcmd")
+                {
+                    string tcFound = MainForm.ResolveTotalCommanderExecutable();
+                    txtFolderConsoleExe.Text = !string.IsNullOrEmpty(tcFound) ? tcFound : @"C:\totalcmd\TOTALCMD64.EXE";
+                    txtFolderConsoleArgs.Text = MainForm.DefaultFolderConsoleArgs("totalcmd");
                 }
                 else if (key == "cmd" || key == "powershell" || key == "wt")
                 {

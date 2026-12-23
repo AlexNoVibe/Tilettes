@@ -5362,29 +5362,63 @@ namespace WinPanel
                     // WScript.Shell (COM) can be dead on machines with a broken
                     // shell COM layer — this dev box logs E_NOINTERFACE and
                     // REGDB_E_CLASSNOTREG from several shell classes — and the
-                    // folder open must not depend on COM. But a failed binary
-                    // parse must not stop the others: it decodes ANSI bytes in
-                    // the system codepage, so a shortcut made under a different
-                    // locale decodes to garbage that merely fails
-                    // Directory.Exists, and non-conformant shortcuts carry
-                    // garbage offsets outright.
+                    // folder open must not depend on COM.
                     path = ResolveLnkChain(path);
                     string target = ParseLnkLocalBasePath(path);
-                    if (!string.IsNullOrEmpty(target) && Directory.Exists(target))
+                    if (!string.IsNullOrEmpty(target))
                     {
-                        if (!quiet) AppLog.Write("ResolveShortcutFolder: " + path + " -> " + target);
-                        return target;
+                        // File/app shortcut: NEVER misclassify it as a folder
+                        // shortcut via WorkingDirectory or raw byte scanning.
+                        if (File.Exists(target)) return null;
+                        if (Directory.Exists(target))
+                        {
+                            // Drive root guard (e.g. "D:\" when CommonPathSuffix
+                            // was missing in an older .lnk): ask COM if it sees a
+                            // deeper existing directory like "D:\folder11".
+                            if (target.Length == 3 && target[1] == ':' && target[2] == '\\')
+                            {
+                                try
+                                {
+                                    string comRoot = PanelSearch.ResolveTarget(path);
+                                    if (!string.IsNullOrEmpty(comRoot))
+                                    {
+                                        if (File.Exists(comRoot)) return null;
+                                        if (comRoot.Length > 3 && Directory.Exists(comRoot))
+                                        {
+                                            if (!quiet) AppLog.Write("ResolveShortcutFolder: " + path + " -> " + comRoot + " (shell, refined from " + target + ")");
+                                            return comRoot;
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                            if (!quiet) AppLog.Write("ResolveShortcutFolder: " + path + " -> " + target);
+                            return target;
+                        }
+                        // Non-empty non-directory target with a file extension
+                        // (e.g. moved/missing .exe, .bat, .url): do not scan raw
+                        // bytes for its WorkingDirectory either.
+                        if (quiet && Path.HasExtension(target)) return null;
                     }
                     try
                     {
                         string com = PanelSearch.ResolveTarget(path);
-                        if (!string.IsNullOrEmpty(com) && Directory.Exists(com))
+                        if (!string.IsNullOrEmpty(com))
                         {
-                            if (!quiet) AppLog.Write("ResolveShortcutFolder: " + path + " -> " + com + " (shell)");
-                            return com;
+                            if (File.Exists(com)) return null;
+                            if (Directory.Exists(com))
+                            {
+                                if (!quiet) AppLog.Write("ResolveShortcutFolder: " + path + " -> " + com + " (shell)");
+                                return com;
+                            }
+                            if (quiet && Path.HasExtension(com)) return null;
                         }
                     }
                     catch { }
+                    // Never guess a folder from raw .lnk bytes during normal LMB
+                    // launches (quiet mode): UWP, shell-GUID, or COM-less app
+                    // shortcuts can contain WorkingDirectory paths inside.
+                    if (quiet) return null;
                     string scanned = null;
                     try { scanned = ScanUtf16AbsolutePath(File.ReadAllBytes(path)); }
                     catch { scanned = null; }
@@ -5444,14 +5478,27 @@ namespace WinPanel
                         {
                             if (uniPath.EndsWith("\\", StringComparison.Ordinal))
                             {
+                                string suffix = "";
                                 int commonUniOff = b[off + 0x20] | (b[off + 0x21] << 8) | (b[off + 0x22] << 16) | (b[off + 0x23] << 24);
                                 int qu = off + commonUniOff;
                                 if (commonUniOff >= 0x24 && qu > off && qu < linkInfoEnd - 1)
                                 {
                                     int endu2 = qu;
                                     while (endu2 + 1 < linkInfoEnd && !(b[endu2] == 0 && b[endu2 + 1] == 0)) endu2 += 2;
-                                    uniPath += System.Text.Encoding.Unicode.GetString(b, qu, endu2 - qu);
+                                    suffix = System.Text.Encoding.Unicode.GetString(b, qu, endu2 - qu);
                                 }
+                                if (string.IsNullOrEmpty(suffix))
+                                {
+                                    int commonAnsiOff = b[off + 0x18] | (b[off + 0x19] << 8) | (b[off + 0x1A] << 16) | (b[off + 0x1B] << 24);
+                                    int qa = off + commonAnsiOff;
+                                    if (qa > off && qa < linkInfoEnd)
+                                    {
+                                        int enda = qa;
+                                        while (enda < linkInfoEnd && b[enda] != 0) enda++;
+                                        suffix = System.Text.Encoding.Default.GetString(b, qa, enda - qa);
+                                    }
+                                }
+                                uniPath += suffix;
                             }
                             return uniPath;
                         }
@@ -5464,14 +5511,7 @@ namespace WinPanel
                 while (end < b.Length && b[end] != 0) end++;
                 string basePath = System.Text.Encoding.Default.GetString(b, p, end - p);
                 if (string.IsNullOrEmpty(basePath))
-                {
-                    // Non-conformant shortcut: real .lnk files exist whose
-                    // LinkInfo block is absent while the shell still resolves
-                    // the target through the string data (eng1-style). Scan
-                    // the raw bytes for a UTF-16 absolute path instead.
-                    basePath = ScanUtf16AbsolutePath(b);
-                    if (string.IsNullOrEmpty(basePath)) return null;
-                }
+                    return null;
                 if (basePath.EndsWith("\\", StringComparison.Ordinal))
                 {
                     // drive roots keep the rest in CommonPathSuffix ("C:\" + "Windows")
@@ -5531,6 +5571,9 @@ namespace WinPanel
 
         internal static string ScanUtf16AbsolutePath(byte[] b)
         {
+            // Prefer the deepest existing directory rather than stopping early
+            // on a bare drive root like "D:\" when "D:\folder11" is present.
+            string best = null;
             for (int i = 0x14; i + 12 <= b.Length; i += 2)
             {
                 bool drive = b[i] >= 'A' && b[i] <= 'Z' && b[i + 1] == 0 && b[i + 2] == ':' && b[i + 3] == 0 && b[i + 4] == '\\' && b[i + 5] == 0;
@@ -5541,9 +5584,10 @@ namespace WinPanel
                 if (end + 2 > b.Length) continue;
                 string s = System.Text.Encoding.Unicode.GetString(b, i, end - i);
                 if (s.Length < 3 || s.IndexOfAny(Path.GetInvalidPathChars()) >= 0) continue;
-                if (Directory.Exists(s)) return s;
+                if (Directory.Exists(s) && (best == null || s.Length > best.Length))
+                    best = s;
             }
-            return null;
+            return best;
         }
 
         internal static string DefaultFolderConsoleExe(string preset)
@@ -5551,6 +5595,7 @@ namespace WinPanel
             if (preset == "cmd") return "cmd.exe";
             if (preset == "powershell") return "powershell.exe";
             if (preset == "wt") return "wt.exe";
+            if (preset == "totalcmd") return "TOTALCMD64.EXE";
             return "";
         }
 
@@ -5559,6 +5604,7 @@ namespace WinPanel
             if (preset == "cmd") return "/K cd /d \"%1\"";
             if (preset == "powershell") return "-NoExit -Command \"Set-Location -LiteralPath '%1'\"";
             if (preset == "wt") return "-d \"%1\"";
+            if (preset == "totalcmd") return "/O \"%1\"";
             return "";
         }
 
@@ -5571,6 +5617,7 @@ namespace WinPanel
             if (name == "cmd") return "cmd";
             if (name == "powershell" || name == "pwsh") return "powershell";
             if (name == "wt" || name == "windowsterminal") return "wt";
+            if (name.StartsWith("totalcmd", StringComparison.Ordinal)) return "totalcmd";
             return "custom";
         }
 
@@ -6832,7 +6879,7 @@ namespace WinPanel
                 {
                     Dock = DockStyle.Fill,
                     AutoScroll = true,
-                    AllowDrop = true,
+                    AllowDrop = !AutoStart.IsElevated(),
                     Tag = tabData,
                     BackColor = bgColor,
                     Visible = false
@@ -6847,6 +6894,17 @@ namespace WinPanel
                     .SetValue(layoutPanel, true, null);
                 layoutPanel.DragEnter += LayoutPanel_DragEnter;
                 layoutPanel.DragDrop += LayoutPanel_DragDrop;
+                if (AutoStart.IsElevated())
+                {
+                    // UIPI blocks OLE DragDrop from non-elevated Explorer into an
+                    // elevated window; switch to WM_DROPFILES + message filter.
+                    var capPanel = layoutPanel;
+                    ElevatedDropTarget.Attach(layoutPanel, delegate(string[] dropFiles, Point screenPt)
+                    {
+                        if (!isEditMode) return;
+                        AddDroppedFiles(capPanel, dropFiles, screenPt);
+                    });
+                }
                 layoutPanel.Paint += LayoutPanel_Paint;
                 layoutPanel.Resize += (s, e) =>
                 {
@@ -8044,9 +8102,15 @@ namespace WinPanel
         {
             var files = (string[])e.Data.GetData(DataFormats.FileDrop);
             var layoutPanel = (Panel)sender;
+            AddDroppedFiles(layoutPanel, files, new Point(e.X, e.Y));
+        }
+
+        private void AddDroppedFiles(Panel layoutPanel, string[] files, Point screenPt)
+        {
+            if (files == null || files.Length == 0 || layoutPanel == null) return;
             var tabData = (TabData)layoutPanel.Tag;
 
-            var pt = layoutPanel.PointToClient(new Point(e.X, e.Y));
+            var pt = layoutPanel.PointToClient(screenPt);
             var displayPt = new Point(pt.X - layoutPanel.DisplayRectangle.X, pt.Y - layoutPanel.DisplayRectangle.Y);
 
             var navStack = tabNavigations[tabData];
@@ -9746,15 +9810,10 @@ namespace WinPanel
             {
                 Location = new Point(Pad, 32),
                 BackColor = Color.Transparent,
-                AllowDrop = true
+                AllowDrop = !AutoStart.IsElevated()
             };
-            flow.DragEnter += (s, e) =>
+            Action<string[]> addPopupDrops = delegate(string[] files)
             {
-                if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy;
-            };
-            flow.DragDrop += (s, e) =>
-            {
-                var files = (string[])e.Data.GetData(DataFormats.FileDrop);
                 if (files == null || files.Length == 0) return;
                 ShortcutItem current = CurrentFolder();
                 if (current.Children == null) current.Children = new List<ShortcutItem>();
@@ -9775,6 +9834,21 @@ namespace WinPanel
                 if (onChanged != null) onChanged();
                 Rebuild();
             };
+            flow.DragEnter += (s, e) =>
+            {
+                if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy;
+            };
+            flow.DragDrop += (s, e) =>
+            {
+                addPopupDrops((string[])e.Data.GetData(DataFormats.FileDrop));
+            };
+            if (AutoStart.IsElevated())
+            {
+                ElevatedDropTarget.Attach(flow, delegate(string[] dropFiles, Point screenPt)
+                {
+                    addPopupDrops(dropFiles);
+                });
+            }
             this.Controls.Add(flow);
 
             LayoutPopup();

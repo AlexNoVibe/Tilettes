@@ -928,4 +928,180 @@ namespace WinPanel
             }
         }
     }
+
+    // Allows drag-and-drop from non-elevated Explorer into an elevated Tilettes
+    // window. OLE DragDrop (AllowDrop = true) is hard-blocked by Windows UIPI
+    // across integrity levels; legacy WM_DROPFILES unblocked via
+    // ChangeWindowMessageFilterEx works across Medium -> High integrity.
+    public sealed class ElevatedDropTarget : System.Windows.Forms.NativeWindow
+    {
+        private const int WM_DROPFILES = 0x0233;
+        private const uint WM_COPYDATA = 0x004A;
+        private const uint WM_COPYGLOBALDATA = 0x0049;
+        private const uint MSGFLT_ALLOW = 1;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool ChangeWindowMessageFilterEx(IntPtr hWnd, uint message, uint action, IntPtr pChangeFilterStruct);
+
+        [DllImport("shell32.dll")]
+        private static extern void DragAcceptFiles(IntPtr hWnd, bool fAccept);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint DragQueryFile(IntPtr hDrop, uint iFile, System.Text.StringBuilder lpszFile, int cch);
+
+        [DllImport("shell32.dll")]
+        private static extern bool DragQueryPoint(IntPtr hDrop, out POINT lppt);
+
+        [DllImport("shell32.dll")]
+        private static extern void DragFinish(IntPtr hDrop);
+
+        private readonly System.Windows.Forms.Control control;
+        private readonly Action<string[], System.Drawing.Point> onDrop;
+
+        private ElevatedDropTarget(System.Windows.Forms.Control ctrl, Action<string[], System.Drawing.Point> onFilesDropped)
+        {
+            control = ctrl;
+            onDrop = onFilesDropped;
+            control.HandleCreated += OnHandleCreated;
+            control.HandleDestroyed += OnHandleDestroyed;
+            control.Disposed += OnDisposed;
+            if (control.IsHandleCreated)
+                AttachHandle(control.Handle);
+        }
+
+        public static void Attach(System.Windows.Forms.Control ctrl, Action<string[], System.Drawing.Point> onFilesDropped)
+        {
+            if (ctrl == null || onFilesDropped == null) return;
+            new ElevatedDropTarget(ctrl, onFilesDropped);
+        }
+
+        private static void AllowDropMessages(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                ChangeWindowMessageFilterEx(hwnd, (uint)WM_DROPFILES, MSGFLT_ALLOW, IntPtr.Zero);
+                ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, IntPtr.Zero);
+                ChangeWindowMessageFilterEx(hwnd, WM_COPYGLOBALDATA, MSGFLT_ALLOW, IntPtr.Zero);
+            }
+            catch { }
+        }
+
+        private void AttachHandle(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                AllowDropMessages(hwnd);
+                var top = control.FindForm();
+                if (top != null && top.IsHandleCreated)
+                    AllowDropMessages(top.Handle);
+                DragAcceptFiles(hwnd, true);
+                if (this.Handle != hwnd)
+                {
+                    if (this.Handle != IntPtr.Zero) this.ReleaseHandle();
+                    this.AssignHandle(hwnd);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("ElevatedDropTarget.AttachHandle", ex);
+            }
+        }
+
+        private void OnHandleCreated(object sender, EventArgs e)
+        {
+            AttachHandle(control.Handle);
+        }
+
+        private void OnHandleDestroyed(object sender, EventArgs e)
+        {
+            try
+            {
+                if (this.Handle != IntPtr.Zero)
+                {
+                    DragAcceptFiles(this.Handle, false);
+                    this.ReleaseHandle();
+                }
+            }
+            catch { }
+        }
+
+        private void OnDisposed(object sender, EventArgs e)
+        {
+            try
+            {
+                control.HandleCreated -= OnHandleCreated;
+                control.HandleDestroyed -= OnHandleDestroyed;
+                control.Disposed -= OnDisposed;
+                if (this.Handle != IntPtr.Zero)
+                {
+                    DragAcceptFiles(this.Handle, false);
+                    this.ReleaseHandle();
+                }
+            }
+            catch { }
+        }
+
+        protected override void WndProc(ref System.Windows.Forms.Message m)
+        {
+            if (m.Msg == WM_DROPFILES)
+            {
+                HandleDrop(m.WParam);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        private void HandleDrop(IntPtr hDrop)
+        {
+            if (hDrop == IntPtr.Zero) return;
+            string[] files = null;
+            System.Drawing.Point screenPt = System.Windows.Forms.Cursor.Position;
+            try
+            {
+                uint count = DragQueryFile(hDrop, 0xFFFFFFFF, null, 0);
+                if (count > 0 && count != 0xFFFFFFFF)
+                {
+                    var list = new System.Collections.Generic.List<string>((int)count);
+                    for (uint i = 0; i < count; i++)
+                    {
+                        uint len = DragQueryFile(hDrop, i, null, 0);
+                        var sb = new System.Text.StringBuilder((int)len + 2);
+                        if (DragQueryFile(hDrop, i, sb, sb.Capacity) > 0)
+                        {
+                            string p = sb.ToString();
+                            if (!string.IsNullOrEmpty(p)) list.Add(p);
+                        }
+                    }
+                    files = list.ToArray();
+                }
+                POINT pt;
+                if (DragQueryPoint(hDrop, out pt) && !control.IsDisposed && control.IsHandleCreated)
+                    screenPt = control.PointToScreen(new System.Drawing.Point(pt.X, pt.Y));
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("ElevatedDropTarget.HandleDrop", ex);
+            }
+            finally
+            {
+                try { DragFinish(hDrop); } catch { }
+            }
+
+            if (files != null && files.Length > 0)
+            {
+                try { onDrop(files, screenPt); }
+                catch (Exception ex) { AppLog.Write("ElevatedDropTarget.onDrop", ex); }
+            }
+        }
+    }
 }
