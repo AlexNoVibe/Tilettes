@@ -46,6 +46,7 @@ namespace WinPanel.Tests
                 Group(filter, "TestDataGuard", TestDataGuard);
                 Group(filter, "TestSettingsRoundTrip", TestSettingsRoundTrip);
                 Group(filter, "TestBookmarksAndFileTypes", TestBookmarksAndFileTypes);
+                Group(filter, "TestHotkeyAndGrid", TestHotkeyAndGrid);
                 if (RunExtraSuites(filter) > 0) anyGroupRun = true;
             }
             finally
@@ -1463,6 +1464,153 @@ namespace WinPanel.Tests
         private static string FirstSecond(int a, int b)
         {
             return "first=" + a + " second=" + b;
+        }
+
+        // Level 2, step 2.7: hotkey string parsing and static grid placement.
+        private static void TestHotkeyAndGrid()
+        {
+            // ---------- TryParseHotkey ----------
+            Check("Hotkey: Ctrl+Alt+T valid", MainForm.TryParseHotkey("Ctrl+Alt+T"), "");
+            Check("Hotkey: Win+Space valid", MainForm.TryParseHotkey("Win+Space"), "");
+            Check("Hotkey: Shift+F5 valid", MainForm.TryParseHotkey("Shift+F5"), "");
+            Check("Hotkey: Ctrl+Shift+Q valid", MainForm.TryParseHotkey("Ctrl+Shift+Q"), "");
+            Check("Hotkey: plain letter valid", MainForm.TryParseHotkey("A"), "");
+            Check("Hotkey: lowercase letter valid", MainForm.TryParseHotkey("z"), "");
+            Check("Hotkey: digit valid", MainForm.TryParseHotkey("5"), "");
+            Check("Hotkey: Space valid", MainForm.TryParseHotkey("Space"), "");
+            Check("Hotkey: F1 valid", MainForm.TryParseHotkey("F1"), "");
+            Check("Hotkey: F24 valid", MainForm.TryParseHotkey("F24"), "");
+            Check("Hotkey: lowercase f10 valid", MainForm.TryParseHotkey("f10"), "");
+
+            Check("Hotkey: empty invalid", !MainForm.TryParseHotkey(""), "");
+            Check("Hotkey: whitespace invalid", !MainForm.TryParseHotkey("   "), "");
+            Check("Hotkey: None invalid", !MainForm.TryParseHotkey("None"), "");
+            Check("Hotkey: none case-insensitive invalid", !MainForm.TryParseHotkey("none"), "");
+            Check("Hotkey: null invalid", !MainForm.TryParseHotkey(null), "");
+            Check("Hotkey: dangling modifier invalid", !MainForm.TryParseHotkey("Ctrl+"), "");
+            Check("Hotkey: lone plus invalid", !MainForm.TryParseHotkey("+"), "");
+            Check("Hotkey: junk invalid", !MainForm.TryParseHotkey("NotAKey"), "");
+            Check("Hotkey: F0 invalid", !MainForm.TryParseHotkey("F0"), "");
+            Check("Hotkey: F25 invalid", !MainForm.TryParseHotkey("F25"), "");
+            Check("Hotkey: modifier only invalid", !MainForm.TryParseHotkey("Ctrl+Alt"), "");
+            Check("Hotkey: unknown segment ignored when key is valid",
+                MainForm.TryParseHotkey("T+NotAKey"), "");
+
+            // ---------- PlaceIntoGridStatic ----------
+            // First item lands in the top-left cell.
+            var items = new List<ShortcutItem>();
+            ShortcutItem first = NewGridItem("first", 1, -1, -1);
+            MainForm.PlaceIntoGridStatic(items, first, 4, 3);
+            CheckEq("Grid: first item at 0,0", "0,0", first.GridX + "," + first.GridY);
+
+            // A 2x2 block at the origin pushes the next 1x1 item to (2,0).
+            items = new List<ShortcutItem>();
+            ShortcutItem block = NewGridItem("block", 2, 0, 0);
+            items.Add(block);
+            ShortcutItem second = NewGridItem("second", 1, -1, -1);
+            MainForm.PlaceIntoGridStatic(items, second, 4, 4);
+            CheckEq("Grid: 1x1 skips the block", "2,0", second.GridX + "," + second.GridY);
+
+            // A 2x2 item fits into the free space right of a 1x1 at (0,0).
+            items = new List<ShortcutItem>();
+            items.Add(NewGridItem("tiny", 1, 0, 0));
+            ShortcutItem pair = NewGridItem("pair", 2, -1, -1);
+            MainForm.PlaceIntoGridStatic(items, pair, 4, 4);
+            CheckEq("Grid: 2x2 finds free space", "1,0", pair.GridX + "," + pair.GridY);
+
+            // No overlap: the placed 2x2 must not cover the occupied cell.
+            items = new List<ShortcutItem>();
+            items.Add(NewGridItem("tiny", 1, 0, 0));
+            ShortcutItem big = NewGridItem("big", 3, -1, -1);
+            MainForm.PlaceIntoGridStatic(items, big, 4, 4);
+            Check("Grid: 3x3 avoids occupied cell",
+                !CellsOccupied(big.GridX, big.GridY, 3, 0, 0, 1),
+                "placed=" + big.GridX + "," + big.GridY);
+
+            // A full grid falls back to (0,0) instead of throwing.
+            items = new List<ShortcutItem>();
+            for (int y = 0; y < 2; y++)
+                for (int x = 0; x < 2; x++)
+                    items.Add(NewGridItem("fill" + x + y, 1, x, y));
+            ShortcutItem overflow = NewGridItem("overflow", 1, -1, -1);
+            bool threw = false;
+            try { MainForm.PlaceIntoGridStatic(items, overflow, 2, 2); }
+            catch { threw = true; }
+            Check("Grid: full grid no throw", !threw, "");
+            CheckEq("Grid: full grid falls back to 0,0", "0,0",
+                overflow.GridX + "," + overflow.GridY);
+
+            // An item larger than the whole grid still gets a sane position.
+            items = new List<ShortcutItem>();
+            ShortcutItem huge = NewGridItem("huge", 4, -1, -1);
+            threw = false;
+            try { MainForm.PlaceIntoGridStatic(items, huge, 2, 2); }
+            catch { threw = true; }
+            Check("Grid: oversized item no throw", !threw, "");
+            CheckEq("Grid: oversized item lands at 0,0", "0,0",
+                huge.GridX + "," + huge.GridY);
+
+            // Out-of-range Size values are treated as 1x1, not as a crash.
+            items = new List<ShortcutItem>();
+            ShortcutItem weird = NewGridItem("weird", 99, -1, -1);
+            MainForm.PlaceIntoGridStatic(items, weird, 3, 3);
+            CheckEq("Grid: oversized Size clamped", "0,0", weird.GridX + "," + weird.GridY);
+            items = new List<ShortcutItem>();
+            items.Add(NewGridItem("zero", 0, 0, 0)); // Size 0 occupies exactly one cell
+            ShortcutItem afterZero = NewGridItem("after", 1, -1, -1);
+            MainForm.PlaceIntoGridStatic(items, afterZero, 3, 3);
+            CheckEq("Grid: Size 0 occupies one cell", "1,0",
+                afterZero.GridX + "," + afterZero.GridY);
+
+            // Negative GridX/GridY of an existing item means "unplaced": it must
+            // not reserve any cells.
+            items = new List<ShortcutItem>();
+            items.Add(NewGridItem("unplaced", 1, -1, -1));
+            ShortcutItem fresh = NewGridItem("fresh", 1, -1, -1);
+            MainForm.PlaceIntoGridStatic(items, fresh, 3, 3);
+            CheckEq("Grid: unplaced item reserves nothing", "0,0",
+                fresh.GridX + "," + fresh.GridY);
+
+            // The item already present in the list is skipped by reference, so
+            // its own stale coordinates never block it.
+            items = new List<ShortcutItem>();
+            ShortcutItem stale = NewGridItem("stale", 1, 5, 5); // off-grid values
+            items.Add(stale);
+            MainForm.PlaceIntoGridStatic(items, stale, 3, 3);
+            CheckEq("Grid: item ignores its own stale cell", "0,0",
+                stale.GridX + "," + stale.GridY);
+
+            // A degenerate grid (0x0) places at (0,0) without touching anything.
+            items = new List<ShortcutItem>();
+            ShortcutItem degenerate = NewGridItem("degenerate", 1, -1, -1);
+            threw = false;
+            try { MainForm.PlaceIntoGridStatic(items, degenerate, 0, 0); }
+            catch { threw = true; }
+            Check("Grid: 0x0 grid no throw", !threw, "");
+            CheckEq("Grid: 0x0 grid lands at 0,0", "0,0",
+                degenerate.GridX + "," + degenerate.GridY);
+        }
+
+        private static ShortcutItem NewGridItem(string name, int size, int gx, int gy)
+        {
+            ShortcutItem it = new ShortcutItem();
+            it.Name = name;
+            it.Size = size;
+            it.GridX = gx;
+            it.GridY = gy;
+            return it;
+        }
+
+        // True when the s x s block at (x, y) covers the single cell (ox, oy).
+        private static bool CellsOccupied(int x, int y, int s, int ox, int oy, int os)
+        {
+            for (int dy = 0; dy < os; dy++)
+                for (int dx = 0; dx < os; dx++)
+                {
+                    int cx = ox + dx, cy = oy + dy;
+                    if (cx >= x && cx < x + s && cy >= y && cy < y + s) return true;
+                }
+            return false;
         }
 
         private static void TestMiniExplorerHelpers()
