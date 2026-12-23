@@ -40,6 +40,7 @@ namespace WinPanel.Tests
                 Group(filter, "TestMiniExplorerHelpers", TestMiniExplorerHelpers);
                 Group(filter, "TestConsoleHostPrefixValidation", TestConsoleHostPrefixValidation);
                 Group(filter, "TestLocalizationTables", TestLocalizationTables);
+                Group(filter, "TestSearchCore", TestSearchCore);
                 if (RunExtraSuites(filter) > 0) anyGroupRun = true;
             }
             finally
@@ -384,6 +385,177 @@ namespace WinPanel.Tests
                 }
                 return ms.ToArray();
             }
+        }
+
+        // Level 2, step 2.1: search core and highlighting.
+        private static void TestSearchCore()
+        {
+            string savedPair = SearchCore.SearchPair;
+            SearchCore.SearchPair = "ru"; // deterministic variants for this group
+            try
+            {
+                // --- 1. Empty query is predictable and never throws ---
+                bool threw = false;
+                List<string> emptyVariants = null;
+                try { emptyVariants = SearchCore.Variants(""); }
+                catch { threw = true; }
+                Check("Search: Variants(\"\") no throw", !threw, "");
+                Check("Search: Variants(\"\") is empty", emptyVariants != null && emptyVariants.Count == 0,
+                    "count=" + (emptyVariants == null ? -1 : emptyVariants.Count));
+
+                List<SearchItem> emptyRun = null;
+                threw = false;
+                try { emptyRun = SearchCore.Run("", MakeSearchSource(new string[] { "notepad", "alpha" }), 10); }
+                catch { threw = true; }
+                Check("Search: Run(\"\") no throw", !threw, "");
+                Check("Search: Run(\"\") returns nothing", emptyRun != null && emptyRun.Count == 0,
+                    "count=" + (emptyRun == null ? -1 : emptyRun.Count));
+
+                // --- 2. Layout translation EN <-> RU ---
+                CheckEq("Search: Translate ghbdtn->ru", "привет", SearchCore.Translate("ghbdtn", true));
+                CheckEq("Search: Translate ru->ghbdtn", "ghbdtn", SearchCore.Translate("привет", false));
+                CheckEq("Search: Translate keeps unmapped chars", "123-", SearchCore.Translate("123-", true));
+                CheckEq("Search: Translate empty", "", SearchCore.Translate("", true));
+
+                // --- 3. Variants for a bilingual pair ---
+                List<string> ruVariants = SearchCore.VariantsForPair("ghbdtn", "ru");
+                Check("Search: VariantsForPair ru has cyrillic", ruVariants.Contains("привет"),
+                    "count=" + ruVariants.Count);
+                Check("Search: VariantsForPair keeps original", ruVariants.Contains("ghbdtn"), "");
+                CheckEq("Search: VariantsForPair pair default", "ru", SearchCore.SearchPair);
+
+                List<string> enVariants = SearchCore.VariantsForPair("привет", "ru");
+                Check("Search: VariantsForPair reverse has latin", enVariants.Contains("ghbdtn"),
+                    "count=" + enVariants.Count);
+
+                // The allowLevel overload exists and behaves like the plain one.
+                List<string> lvlVariants = SearchCore.Variants("ghbdtn", 3);
+                Check("Search: Variants(allowLevel) same as Variants",
+                    lvlVariants != null && lvlVariants.Count == SearchCore.Variants("ghbdtn").Count,
+                    "count=" + (lvlVariants == null ? -1 : lvlVariants.Count));
+
+                // --- 4. ScoreVariant ranking: exact > prefix > substring > none ---
+                int sExact = SearchCore.ScoreVariant("notepad", "notepad");   // 1000 - 7
+                int sPrefix = SearchCore.ScoreVariant("notepad2", "notepad"); // 1000 - 8
+                int sSub = SearchCore.ScoreVariant("notepad2", "pad");        // 700 - 4*2 - 8
+                int sNone = SearchCore.ScoreVariant("notepad2", "zzz");       // fuzzy miss
+                Check("Search: exact score > prefix", sExact > sPrefix, sExact + " vs " + sPrefix);
+                Check("Search: prefix score > substring", sPrefix > sSub, sPrefix + " vs " + sSub);
+                Check("Search: substring score > miss", sSub > sNone, sSub + " vs " + sNone);
+                Check("Search: miss is negative", sNone < 0, "s=" + sNone);
+                Check("Search: word-boundary beats mid-word",
+                    SearchCore.ScoreVariant("notepad file", "file") > SearchCore.ScoreVariant("profile", "file"),
+                    SearchCore.ScoreVariant("notepad file", "file") + " vs " + SearchCore.ScoreVariant("profile", "file"));
+
+                // Score() over a variant list picks the best variant.
+                List<string> mix = new List<string>();
+                mix.Add("zzz");
+                mix.Add("note");
+                int sMix = SearchCore.Score("notepad", mix);
+                Check("Search: Score picks best variant", sMix == SearchCore.Score("notepad", new List<string>() { "note" }),
+                    "s=" + sMix);
+                CheckEq("Search: Score null-safe", "-1", SearchCore.Score(null, mix).ToString());
+                CheckEq("Search: Score empty text", "-1", SearchCore.Score("", mix).ToString());
+
+                // --- 5. Run honors the limit and ranks relevant items first ---
+                List<SearchItem> src = MakeSearchSource(new string[] { "zzz junk", "tool dddd", "tool a", "tool bb", "tool ccc" });
+                List<SearchItem> top = SearchCore.Run("tool", src, 3);
+                Check("Search: Run respects limit", top.Count == 3, "count=" + top.Count);
+                Check("Search: Run ranks strongest first",
+                    top.Count == 3 && top[0].Name == "tool a" && top[1].Name == "tool bb" && top[2].Name == "tool ccc",
+                    top.Count > 0 ? top[0].Name : "<empty>");
+                Check("Search: Run drops non-matching item", FindByName(top, "zzz junk") == null, "");
+                CheckEq("Search: Run null source", "0", SearchCore.Run("tool", null, 5).Count.ToString());
+
+                // --- 6. UiText.FindHighlight positions ---
+                int hStart, hLen;
+                bool hit = UiText.FindHighlight("notepad++ editor", MakeList("editor"), out hStart, out hLen);
+                Check("Search: FindHighlight hits", hit, "");
+                CheckEq("Search: FindHighlight start", "10", hStart.ToString());
+                CheckEq("Search: FindHighlight len", "6", hLen.ToString());
+
+                hit = UiText.FindHighlight("файл привет мир", MakeList("привет"), out hStart, out hLen);
+                Check("Search: FindHighlight cyrillic hits", hit, "");
+                CheckEq("Search: FindHighlight cyrillic start", "5", hStart.ToString());
+                CheckEq("Search: FindHighlight cyrillic len", "6", hLen.ToString());
+
+                hit = UiText.FindHighlight("aab", MakeList("aa", "a"), out hStart, out hLen);
+                Check("Search: FindHighlight earliest+longest wins",
+                    hit && hStart == 0 && hLen == 2, "start=" + hStart + " len=" + hLen);
+
+                hit = UiText.FindHighlight("nothing here", MakeList("zzz"), out hStart, out hLen);
+                Check("Search: FindHighlight miss returns false", !hit && hStart == -1 && hLen == 0,
+                    "hit=" + hit + " start=" + hStart + " len=" + hLen);
+                hit = UiText.FindHighlight(null, MakeList("a"), out hStart, out hLen);
+                Check("Search: FindHighlight null text safe", !hit, "");
+                hit = UiText.FindHighlight("abc", null, out hStart, out hLen);
+                Check("Search: FindHighlight null variants safe", !hit, "");
+
+                // --- 7. Special characters never throw ---
+                threw = false;
+                try
+                {
+                    SearchCore.Variants("[]*?\\");
+                    SearchCore.VariantsForPair("[]*?\\", "ru");
+                    SearchCore.ScoreVariant("a[b]*?\\c", "[]*?\\");
+                    ulong dummyA, dummyB;
+                    SearchCore.MakeMask("[]*?\\", out dummyA, out dummyB);
+                    SearchCore.MissingBits(dummyA, dummyA, dummyB, dummyB);
+                    UiText.FindHighlight("a[]*?\\b", MakeList("[]*?\\"), out hStart, out hLen);
+                }
+                catch { threw = true; }
+                Check("Search: special chars never throw", !threw, "");
+
+                // --- PairLabel ---
+                CheckEq("Search: PairLabel ru", "RU-EN", SearchCore.PairLabel("ru"));
+                CheckEq("Search: PairLabel en", "EN", SearchCore.PairLabel("en"));
+                CheckEq("Search: PairLabel empty", "EN", SearchCore.PairLabel(""));
+                CheckEq("Search: PairLabel uppercases", "DE-EN", SearchCore.PairLabel("DE"));
+
+                // --- MakeMask / MissingBits ---
+                ulong maskA, maskB;
+                SearchCore.MakeMask("abc", out maskA, out maskB);
+                Check("Search: MakeMask letters", maskA != 0 && maskB == 0, "a=" + maskA + " b=" + maskB);
+                CheckEq("Search: MissingBits full overlap", "0",
+                    SearchCore.MissingBits(maskA, maskA, maskB, maskB).ToString());
+                SearchCore.MakeMask("xyz", out maskA, out maskB);
+                CheckEq("Search: MissingBits counts", "3",
+                    SearchCore.MissingBits(maskA, 0, 0, 0).ToString());
+            }
+            finally
+            {
+                SearchCore.SearchPair = savedPair;
+            }
+        }
+
+        private static SearchItem MakeSearchItem(string name)
+        {
+            SearchItem it = new SearchItem();
+            it.Name = name;
+            it.NameLower = name.ToLowerInvariant();
+            it.FullPath = name;
+            it.Dir = "";
+            SearchCore.MakeMask(it.NameLower, out it.MaskA, out it.MaskB);
+            return it;
+        }
+
+        private static List<SearchItem> MakeSearchSource(string[] names)
+        {
+            var list = new List<SearchItem>();
+            foreach (string n in names) list.Add(MakeSearchItem(n));
+            return list;
+        }
+
+        private static SearchItem FindByName(List<SearchItem> list, string name)
+        {
+            foreach (SearchItem it in list)
+                if (it.Name == name) return it;
+            return null;
+        }
+
+        private static List<string> MakeList(params string[] values)
+        {
+            return new List<string>(values);
         }
 
         private static void TestMiniExplorerHelpers()
