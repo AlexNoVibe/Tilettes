@@ -87,8 +87,9 @@ namespace WinPanel.Tests
                 !IconExtractor.IsNetworkPath(sysRoot), "root=" + sysRoot);
         }
 
-        private static bool TryCreateRealLnk(object shell, string lnkPath, string targetPath, string workingDir)
+        private static bool TryCreateRealLnk(object shell, string lnkPath, string targetPath, string workingDir, out string error)
         {
+            error = null;
             object shortcut = null;
             try
             {
@@ -113,8 +114,9 @@ namespace WinPanel.Tests
                     null, shortcut, null);
                 return File.Exists(lnkPath);
             }
-            catch
+            catch (Exception ex)
             {
+                error = ex.InnerException != null ? ex.InnerException.Message : ex.Message;
                 return false;
             }
             finally
@@ -134,9 +136,14 @@ namespace WinPanel.Tests
         private static void TestRealLnkAndCycles()
         {
             string lnkDir = Path.Combine(Runner.tempDir, "lnk_l3");
+            // Cyrillic + spaces for UTF-16 synthetic MS-SHLLINK tests (works on any locale).
             string realDir = Path.Combine(lnkDir, "Папка с пробелами");
+            // ASCII + spaces for WScript.Shell COM tests: IWshShortcut.Save fails on
+            // non-ANSI characters in TargetPath on EN-US / CP1252 Windows runners.
+            string wshDir = Path.Combine(lnkDir, "Real Folder With Spaces");
             string realFile = Path.Combine(lnkDir, "sample_app.exe");
             Directory.CreateDirectory(realDir);
+            Directory.CreateDirectory(wshDir);
             File.WriteAllText(realFile, "fake");
 
             // Synthetic cycle & 8-hop limit (independent of COM health, and
@@ -189,38 +196,42 @@ namespace WinPanel.Tests
 
             try
             {
+                string err;
                 string realDirLnk = Path.Combine(lnkDir, "real_folder.lnk");
-                bool okDir = TryCreateRealLnk(wsh, realDirLnk, realDir, null);
-                Runner.Check("RealLnk: WScript.Shell creates folder .lnk", okDir, realDirLnk);
+                bool okDir = TryCreateRealLnk(wsh, realDirLnk, wshDir, null, out err);
+                Runner.Check("RealLnk: WScript.Shell creates folder .lnk", okDir,
+                    realDirLnk + (err != null ? " err=" + err : ""));
                 if (okDir)
                 {
                     string q = MainForm.ResolveShortcutFolder(realDirLnk, true);
                     string loud = MainForm.ResolveShortcutFolder(realDirLnk, false);
                     Runner.Check("RealLnk: folder .lnk resolves (quiet)",
-                        string.Equals(realDir, q, StringComparison.OrdinalIgnoreCase),
-                        "expected=<" + realDir + "> actual=<" + (q ?? "null") + ">");
+                        string.Equals(wshDir, q, StringComparison.OrdinalIgnoreCase),
+                        "expected=<" + wshDir + "> actual=<" + (q ?? "null") + ">");
                     Runner.Check("RealLnk: folder .lnk resolves (loud)",
-                        string.Equals(realDir, loud, StringComparison.OrdinalIgnoreCase),
-                        "expected=<" + realDir + "> actual=<" + (loud ?? "null") + ">");
+                        string.Equals(wshDir, loud, StringComparison.OrdinalIgnoreCase),
+                        "expected=<" + wshDir + "> actual=<" + (loud ?? "null") + ">");
 
                     // WScript.Shell dereferences .lnk targets on save, so verify
-                    // the resulting shortcut still resolves directly to realDir.
+                    // the resulting shortcut still resolves directly to wshDir.
                     string hopLnk = Path.Combine(lnkDir, "real_hop1.lnk");
-                    bool okHop = TryCreateRealLnk(wsh, hopLnk, realDirLnk, null);
-                    Runner.Check("RealLnk: creates redirect .lnk", okHop, hopLnk);
+                    bool okHop = TryCreateRealLnk(wsh, hopLnk, realDirLnk, null, out err);
+                    Runner.Check("RealLnk: creates redirect .lnk", okHop,
+                        hopLnk + (err != null ? " err=" + err : ""));
                     if (okHop)
                     {
                         string viaHop = MainForm.ResolveShortcutFolder(hopLnk, true);
                         Runner.Check("RealLnk: redirect resolves to folder",
-                            string.Equals(realDir, viaHop, StringComparison.OrdinalIgnoreCase),
-                            "expected=<" + realDir + "> actual=<" + (viaHop ?? "null") + ">");
+                            string.Equals(wshDir, viaHop, StringComparison.OrdinalIgnoreCase),
+                            "expected=<" + wshDir + "> actual=<" + (viaHop ?? "null") + ">");
                     }
                 }
 
                 // Real file .lnk with WorkingDirectory must NOT resolve as a folder.
                 string realFileLnk = Path.Combine(lnkDir, "real_file.lnk");
-                bool okFile = TryCreateRealLnk(wsh, realFileLnk, realFile, realDir);
-                Runner.Check("RealLnk: creates file .lnk", okFile, realFileLnk);
+                bool okFile = TryCreateRealLnk(wsh, realFileLnk, realFile, wshDir, out err);
+                Runner.Check("RealLnk: creates file .lnk", okFile,
+                    realFileLnk + (err != null ? " err=" + err : ""));
                 if (okFile)
                 {
                     Runner.CheckEq("RealLnk: file .lnk quiet returns null",
