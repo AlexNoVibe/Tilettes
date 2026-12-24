@@ -601,7 +601,6 @@ namespace WinPanel
             folderIdleTimer = new System.Windows.Forms.Timer();
             folderIdleTimer.Interval = 1000;
             folderIdleTimer.Tick += (s, e) => FolderIdleTick();
-            folderIdleTimer.Start();
             Application.AddMessageFilter(new ActivityFilter(this));
 
             this.FormClosing += MainForm_FormClosing;
@@ -1220,7 +1219,7 @@ namespace WinPanel
                 Rectangle liveRect = WindowState == FormWindowState.Normal ? new Rectangle(this.Location, this.Size) : this.RestoreBounds;
                 var tabNames = new List<string>();
                 try { foreach (var t in records.Tabs) tabNames.Add(t.Name); } catch { }
-                iconQueueSuspended = true;
+                SetIconQueueSuspended(true);
                 try
                 {
                 using (var sf = new SettingsForm(settings, settingsPath, liveRect, tabNames))
@@ -1309,7 +1308,7 @@ namespace WinPanel
             }
             finally 
             { 
-                iconQueueSuspended = false; 
+                SetIconQueueSuspended(false); 
             }
             }
             finally
@@ -1592,64 +1591,92 @@ namespace WinPanel
         // sync ever touches it). No confirmation prompts: the action is
         // repeatable (it rebuilds the same tab) and the report at the end
         // tells what happened.
+        private volatile bool startImportRunning;
+
         private void ImportStartTiles()
         {
             string title = Loc.S("Sync user Start", "Синхронизировать пользовательский Пуск");
-
+            if (startImportRunning) return;
+            startImportRunning = true;
+            int gridCols = settings.GridColumns;
             Cursor = Cursors.WaitCursor;
-            string layoutXml, nameCsv;
-            bool exported;
-            try { exported = StartLayoutImport.ExportLayout(out layoutXml, out nameCsv); }
-            finally { Cursor = Cursors.Default; }
-            if (!exported)
-            {
-                ConfirmDialog.ShowInfo(this, Loc.S("Could not export the Start layout - see log.txt.",
-                    "Не удалось экспортировать раскладку Пуска — подробности в log.txt."), title);
-                return;
-            }
 
-            StartLayoutImport.Result res;
-            try
+            var worker = new Thread(delegate()
             {
-                var names = StartLayoutImport.ParseNameCsv(nameCsv);
-                var lnks = StartLayoutImport.BuildLnkIndex();
-                res = StartLayoutImport.BuildTab(layoutXml, names, lnks, settings.GridColumns);
-            }
-            catch (Exception ex)
-            {
-                AppLog.Write("Start import: build", ex);
-                ConfirmDialog.ShowInfo(this, Loc.S("Could not export the Start layout - see log.txt.",
-                    "Не удалось экспортировать раскладку Пуска — подробности в log.txt."), title);
-                return;
-            }
+                string layoutXml = null, nameCsv = null;
+                bool exported = false;
+                StartLayoutImport.Result res = null;
+                Exception buildEx = null;
+                try
+                {
+                    exported = StartLayoutImport.ExportLayout(out layoutXml, out nameCsv);
+                    if (exported)
+                    {
+                        var names = StartLayoutImport.ParseNameCsv(nameCsv);
+                        var lnks = StartLayoutImport.BuildLnkIndex();
+                        res = StartLayoutImport.BuildTab(layoutXml, names, lnks, gridCols);
+                    }
+                }
+                catch (Exception ex) { buildEx = ex; }
 
-            if (res == null || res.Tab == null || res.Added == 0)
-            {
-                ConfirmDialog.ShowInfo(this, Loc.S("No Start tiles found - Windows 11 or the Start menu layer is damaged.",
-                    "Плитки не найдены — Windows 11 или слой Пуска повреждён."), title);
-                return;
-            }
+                Action finish = delegate()
+                {
+                    startImportRunning = false;
+                    try { Cursor = Cursors.Default; } catch { }
+                    if (this.IsDisposed) return;
 
-            // Idempotent re-run: drop the previous import tab, rebuild it.
-            int maxRow = 0;
-            foreach (var t in records.Tabs) if (t.Row > maxRow) maxRow = t.Row;
-            records.Tabs.RemoveAll(IsStartImportTab);
-            res.Tab.Row = maxRow + 1;
-            records.Tabs.Add(res.Tab);
-            records.Save(recordsPath);
-            OnDataExternallyChanged();
-            WarmAllSearchMeta(true);
-            AppLog.Write("Start import: tab '" + res.Tab.Name + "' rebuilt with " + res.Added + " tiles (" +
-                res.Skipped + " skipped, " + res.Unresolved + " unresolved)");
+                    if (buildEx != null)
+                    {
+                        AppLog.Write("Start import: build", buildEx);
+                        ConfirmDialog.ShowInfo(this, Loc.S("Could not export the Start layout - see log.txt.",
+                            "Не удалось экспортировать раскладку Пуска — подробности в log.txt."), title);
+                        return;
+                    }
+                    if (!exported)
+                    {
+                        ConfirmDialog.ShowInfo(this, Loc.S("Could not export the Start layout - see log.txt.",
+                            "Не удалось экспортировать раскладку Пуска — подробности в log.txt."), title);
+                        return;
+                    }
+                    if (res == null || res.Tab == null || res.Added == 0)
+                    {
+                        ConfirmDialog.ShowInfo(this, Loc.S("No Start tiles found - Windows 11 or the Start menu layer is damaged.",
+                            "Плитки не найдены — Windows 11 или слой Пуска повреждён."), title);
+                        return;
+                    }
 
-            string msg = string.Format(Loc.S("Added: {0}", "Добавлено: {0}"), res.Added);
-            if (res.Skipped > 0)
-                msg += "\n" + string.Format(Loc.S("Skipped (pinned sites, tile folders): {0}",
-                    "Пропущено (закреплённые сайты, папки плиток): {0}"), NameList(res.SkippedNames));
-            if (res.Unresolved > 0)
-                msg += "\n" + string.Format(Loc.S("Missing on this computer: {0}",
-                    "Нет на этом компьютере: {0}"), NameList(res.UnresolvedNames));
-            ConfirmDialog.ShowInfo(this, msg, title);
+                    // Idempotent re-run: drop the previous import tab, rebuild it.
+                    int maxRow = 0;
+                    foreach (var t in records.Tabs) if (t.Row > maxRow) maxRow = t.Row;
+                    records.Tabs.RemoveAll(IsStartImportTab);
+                    res.Tab.Row = maxRow + 1;
+                    records.Tabs.Add(res.Tab);
+                    records.Save(recordsPath);
+                    OnDataExternallyChanged();
+                    WarmAllSearchMeta(true);
+                    AppLog.Write("Start import: tab '" + res.Tab.Name + "' rebuilt with " + res.Added + " tiles (" +
+                        res.Skipped + " skipped, " + res.Unresolved + " unresolved)");
+
+                    string msg = string.Format(Loc.S("Added: {0}", "Добавлено: {0}"), res.Added);
+                    if (res.Skipped > 0)
+                        msg += "\n" + string.Format(Loc.S("Skipped (pinned sites, tile folders): {0}",
+                            "Пропущено (закреплённые сайты, папки плиток): {0}"), NameList(res.SkippedNames));
+                    if (res.Unresolved > 0)
+                        msg += "\n" + string.Format(Loc.S("Missing on this computer: {0}",
+                            "Нет на этом компьютере: {0}"), NameList(res.UnresolvedNames));
+                    ConfirmDialog.ShowInfo(this, msg, title);
+                };
+
+                try
+                {
+                    if (!this.IsDisposed && this.IsHandleCreated) this.BeginInvoke(finish);
+                    else startImportRunning = false;
+                }
+                catch { startImportRunning = false; }
+            });
+            worker.IsBackground = true;
+            worker.SetApartmentState(ApartmentState.STA);
+            worker.Start();
         }
 
         // Matches the import tab in any UI language it could have been baked
@@ -2004,21 +2031,45 @@ namespace WinPanel
             lastActivityUtc = DateTime.UtcNow;
         }
 
+        private void UpdateFolderIdleTimer()
+        {
+            if (folderIdleTimer == null) return;
+            bool need = false;
+            try
+            {
+                if (settings != null && settings.FolderAutoExitSeconds > 0 && !settings.OpenFoldersInPopup && activeTabData != null)
+                {
+                    Stack<ShortcutItem> navStack;
+                    if (tabNavigations.TryGetValue(activeTabData, out navStack) && navStack != null && navStack.Count > 0)
+                        need = true;
+                }
+            }
+            catch { }
+            if (need) { if (!folderIdleTimer.Enabled) folderIdleTimer.Start(); }
+            else { if (folderIdleTimer.Enabled) folderIdleTimer.Stop(); }
+        }
+
         private void FolderIdleTick()
         {
             try
             {
-                if (settings == null) return;
-                int secs = settings.FolderAutoExitSeconds;
-                if (secs <= 0) return;
-                if (settings.OpenFoldersInPopup) return;
-                if (activeTabData == null || activeLayoutPanel == null) return;
-                var navStack = tabNavigations[activeTabData];
-                if (navStack.Count == 0) return;
-                if ((DateTime.UtcNow - lastActivityUtc).TotalSeconds < secs) return;
+                if (settings == null || settings.FolderAutoExitSeconds <= 0 || settings.OpenFoldersInPopup ||
+                    activeTabData == null || activeLayoutPanel == null)
+                {
+                    UpdateFolderIdleTimer();
+                    return;
+                }
+                Stack<ShortcutItem> navStack;
+                if (!tabNavigations.TryGetValue(activeTabData, out navStack) || navStack == null || navStack.Count == 0)
+                {
+                    UpdateFolderIdleTimer();
+                    return;
+                }
+                if ((DateTime.UtcNow - lastActivityUtc).TotalSeconds < settings.FolderAutoExitSeconds) return;
                 navStack.Pop();
                 RenderCurrentFolder(activeLayoutPanel, activeTabData);
                 lastActivityUtc = DateTime.UtcNow;
+                UpdateFolderIdleTimer();
             }
             catch { }
         }
@@ -4127,6 +4178,20 @@ namespace WinPanel
         // a no-op; closing the dialog resumes the drain.
         private bool iconQueueSuspended;
 
+        private void SetIconQueueSuspended(bool suspended)
+        {
+            iconQueueSuspended = suspended;
+            if (iconTimer == null) return;
+            if (suspended)
+            {
+                if (iconTimer.Enabled) iconTimer.Stop();
+            }
+            else if (iconQueue.Count > 0 && !iconTimer.Enabled)
+            {
+                iconTimer.Start();
+            }
+        }
+
         private void EnqueueIconTask(Action task)
         {
             iconQueue.Enqueue(task);
@@ -4136,7 +4201,7 @@ namespace WinPanel
                 iconTimer.Interval = 15;
                 iconTimer.Tick += (s, e) => ProcessNextIconTask();
             }
-            if (!iconTimer.Enabled) iconTimer.Start();
+            if (!iconQueueSuspended && !iconTimer.Enabled) iconTimer.Start();
         }
 
         private void ProcessNextIconTask()
@@ -7293,6 +7358,7 @@ namespace WinPanel
             if (tabDataByButton.TryGetValue(tabBtn, out td))
             {
                 activeTabData = td;
+                UpdateFolderIdleTimer();
                 if (settings.KeepActiveTab && !string.Equals(settings.ActiveTab, td.Name, StringComparison.Ordinal))
                 {
                     settings.ActiveTab = td.Name;
@@ -7568,6 +7634,7 @@ namespace WinPanel
             DisposeControlTree(layoutPanel);
             layoutPanel.Controls.Clear();
             var navStack = tabNavigations[tabData];
+            if (ReferenceEquals(tabData, activeTabData)) UpdateFolderIdleTimer();
             List<ShortcutItem> itemsToRender = navStack.Count > 0 ? navStack.Peek().Children : tabData.Items;
 
             if (navStack.Count > 0)
@@ -9944,7 +10011,7 @@ namespace WinPanel
             flow = new FlowLayoutPanel
             {
                 Location = new Point(Pad, 32),
-                BackColor = Color.Transparent,
+                BackColor = bgColor,
                 AllowDrop = !AutoStart.IsElevated()
             };
             Action<string[]> addPopupDrops = delegate(string[] files)
@@ -10090,8 +10157,11 @@ namespace WinPanel
                 return;
             }
 
-            foreach (var child in children)
+            flow.SuspendLayout();
+            try
             {
+                foreach (var child in children)
+                {
                 var tile = new PopupTile(child, panelColor, hoverColor, textColor);
                 var t = tile;
                 EnqueuePopupIcon(delegate
@@ -10145,6 +10215,8 @@ namespace WinPanel
                 tip.SetToolTip(tile, MainForm.BuildItemTooltipText(child, tile.IsLabelShownPartial()));
                 flow.Controls.Add(tile);
             }
+            }
+            finally { flow.ResumeLayout(true); }
         }
 
         // Drag to swap places (edit mode) + right-click menu for each tile.
@@ -10318,6 +10390,19 @@ namespace WinPanel
         public ShortcutItem Item { get { return item; } }
         public bool SuppressClick;
 
+        private static Image sharedAppPlaceholder;
+        private static readonly object sharedAppPlaceholderLock = new object();
+
+        private static Image GetSharedAppPlaceholder()
+        {
+            lock (sharedAppPlaceholderLock)
+            {
+                if (sharedAppPlaceholder == null)
+                    sharedAppPlaceholder = SystemIcons.Application.ToBitmap();
+                return sharedAppPlaceholder;
+            }
+        }
+
         public PopupTile(ShortcutItem item, Color tileColor, Color hoverColor, Color textColor)
         {
             this.item = item;
@@ -10334,12 +10419,12 @@ namespace WinPanel
             // extraction per child. Folders reuse the shared cached folder icon.
             if (!item.IsFolder)
             {
-                IconImage = SystemIcons.Application.ToBitmap();
+                IconImage = GetSharedAppPlaceholder();
             }
             else
             {
                 IconImage = MainForm.GetFolderIconImage();
-                if (IconImage == null) IconImage = SystemIcons.WinLogo.ToBitmap();
+                if (IconImage == null) IconImage = GetSharedAppPlaceholder();
             }
         }
 
@@ -10430,7 +10515,7 @@ namespace WinPanel
             if (IsDisposed) { try { img.Dispose(); } catch { } return; }
             var old = IconImage;
             IconImage = img;
-            if (old != null) { try { old.Dispose(); } catch { } }
+            if (old != null && !ReferenceEquals(old, sharedAppPlaceholder)) { try { old.Dispose(); } catch { } }
             Invalidate();
         }
 
@@ -10592,7 +10677,7 @@ namespace WinPanel
         {
             if (disposing)
             {
-                if (IconImage != null) IconImage.Dispose();
+                if (IconImage != null && !ReferenceEquals(IconImage, sharedAppPlaceholder)) IconImage.Dispose();
                 if (roundPath != null) { try { roundPath.Dispose(); } catch { } roundPath = null; }
             }
             base.Dispose(disposing);
@@ -11802,7 +11887,7 @@ namespace WinPanel
                 // Controls.Add appends at the BOTTOM of the z-order (index 0 is
                 // the front): without this the tiles added before the thumb
                 // cover its opaque surface and the pill never shows.
-                thumb.BringToFront();
+                if (Controls.GetChildIndex(thumb) != 0) thumb.BringToFront();
                 RepositionThumb();
             }
             catch { }
@@ -11878,7 +11963,7 @@ namespace WinPanel
                 bool wasVisible = thumb.Visible;
                 RepositionThumb();
                 thumb.Visible = true;
-                thumb.BringToFront();
+                if (Controls.GetChildIndex(thumb) != 0) thumb.BringToFront();
                 if (!wasVisible || !fade.Enabled) thumb.Invalidate();
                 if (!fade.Enabled) fade.Start();
             }
@@ -11941,8 +12026,11 @@ namespace WinPanel
                 if (thumb.Dragging || thumb.Hovered)
                 {
                     idleTicks = 0;
-                    opacity = 1f;
-                    thumb.Invalidate();
+                    if (opacity != 1f)
+                    {
+                        opacity = 1f;
+                        thumb.Invalidate();
+                    }
                     return;
                 }
                 if (idleTicks < 14) { idleTicks++; return; } // ~0.7s solid, then fade
@@ -11968,29 +12056,39 @@ namespace WinPanel
 
         protected override void WndProc(ref Message m)
         {
+            const int WM_SIZE = 0x0005;
+            const int WM_SHOWWINDOW = 0x0018;
+            const int WM_WINDOWPOSCHANGED = 0x0047;
+            const int WM_STYLECHANGED = 0x007D;
+            const int WM_NCCALCSIZE = 0x0083;
+            const int WM_VSCROLL = 0x0115;
             const int WM_MOUSEWHEEL = 0x020A;
-            // Strip the vertical scrollbar style whenever WinForms re-adds it:
-            // the native bar never appears and the client keeps the full width.
-            // Scrolling itself (scroll info, wheel, AutoScrollPosition) does not
-            // need the style bit. The check is a no-op while the bit is clear,
-            // and clearing it triggers its own recalc that finds it clear, so
-            // there is no loop.
-            try
+            int msg = m.Msg;
+            // Strip the vertical scrollbar style only on messages that can add
+            // or recalculate it instead of calling GetWindowLong on every move/paint.
+            if (msg == WM_SIZE || msg == WM_SHOWWINDOW || msg == WM_WINDOWPOSCHANGED ||
+                msg == WM_STYLECHANGED || msg == WM_NCCALCSIZE || msg == WM_VSCROLL || msg == WM_MOUSEWHEEL)
             {
-                int style = GetWindowLong(m.HWnd, GWL_STYLE);
-                if ((style & WS_VSCROLL) != 0)
-                    SetWindowLong(m.HWnd, GWL_STYLE, style & ~WS_VSCROLL);
+                try
+                {
+                    int style = GetWindowLong(m.HWnd, GWL_STYLE);
+                    if ((style & WS_VSCROLL) != 0)
+                        SetWindowLong(m.HWnd, GWL_STYLE, style & ~WS_VSCROLL);
+                }
+                catch { }
             }
-            catch { }
             // The wheel arrives here directly (focused panel) or bubbled from a
             // focused tile by DefWindowProc.
-            if (m.Msg == WM_MOUSEWHEEL)
+            if (msg == WM_MOUSEWHEEL)
             {
+                int prevY = AutoScrollPosition.Y;
                 Pulse();
                 base.WndProc(ref m);
-                // The scroll above shifted the thumb with the content: snap it
-                // back before the frame paints.
-                try { if (thumb != null && !thumb.IsDisposed && thumb.Visible) RepositionThumb(); } catch { }
+                // Reposition only when the wheel changed scroll offset outside OnScroll.
+                if (AutoScrollPosition.Y != prevY)
+                {
+                    try { if (thumb != null && !thumb.IsDisposed && thumb.Visible) RepositionThumb(); } catch { }
+                }
                 return;
             }
             base.WndProc(ref m);
@@ -13827,6 +13925,23 @@ namespace WinPanel
         [STAThread]
         static void Main()
         {
+            // Fast path for elevated -> standard-user helper launches: execute
+            // and exit before installing global handlers or initializing WinForms.
+            try
+            {
+                string[] earlyArgs = Environment.GetCommandLineArgs();
+                for (int i = 1; i < earlyArgs.Length - 1; i++)
+                {
+                    if (string.Equals(earlyArgs[i], "--shell-exec", StringComparison.OrdinalIgnoreCase))
+                    {
+                        bool ok = ShellLauncher.ExecutePayload(earlyArgs[i + 1]);
+                        Environment.ExitCode = ok ? 0 : 1;
+                        return;
+                    }
+                }
+            }
+            catch { Environment.ExitCode = 1; return; }
+
             AppLog.InstallGlobalHandlers();
             // Autostart (HKCU Run) launches the exe with C:\Windows\System32 as the
             // working directory, which breaks every relative data path (settings.ini,
@@ -13839,12 +13954,6 @@ namespace WinPanel
                 string[] cmdArgs = Environment.GetCommandLineArgs();
                 for (int i = 1; i < cmdArgs.Length; i++)
                 {
-                    if (string.Equals(cmdArgs[i], "--shell-exec", StringComparison.OrdinalIgnoreCase) && i + 1 < cmdArgs.Length)
-                    {
-                        bool ok = ShellLauncher.ExecutePayload(cmdArgs[i + 1]);
-                        Environment.ExitCode = ok ? 0 : 1;
-                        return;
-                    }
                     if (string.Equals(cmdArgs[i], "--console-host", StringComparison.OrdinalIgnoreCase) && i + 2 < cmdArgs.Length)
                     {
                         bool ok = ShellLauncher.RunConsoleHost(cmdArgs[i + 1], cmdArgs[i + 2]);

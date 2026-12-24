@@ -431,164 +431,179 @@ namespace WinPanel
 
             try
             {
-                var ini = new IniFile(path);
+                var raw = new IniFile(path).ReadSection("Settings");
+                Func<string, string> read = delegate(string key)
+                {
+                    string rv;
+                    return raw.TryGetValue(key, out rv) ? IniFile.NormalizeIniValue(rv) : "";
+                };
+                Func<string, string> readRaw = delegate(string key)
+                {
+                    string rv;
+                    return raw.TryGetValue(key, out rv) ? rv : null;
+                };
+                Func<string, string, string> readDef = delegate(string key, string def)
+                {
+                    string rv;
+                    return raw.TryGetValue(key, out rv) ? IniFile.NormalizeIniValue(rv) : def;
+                };
+
                 int w, h, x, y, gt, gc, gr, dis, iscl, fis, fts, fus;
                 bool m, lt, fp, em, mtd;
-                if (int.TryParse(ini.Read("StartupWidth"), out w)) s.StartupWidth = w;
-                if (int.TryParse(ini.Read("StartupHeight"), out h)) s.StartupHeight = h;
-                if (int.TryParse(ini.Read("WindowX"), out x)) s.WindowX = x;
-                if (int.TryParse(ini.Read("WindowY"), out y)) s.WindowY = y;
-                if (bool.TryParse(ini.Read("MinimizeToTray"), out m)) s.MinimizeToTray = m;
-                if (bool.TryParse(ini.Read("OpenFoldersInPopup"), out fp)) s.OpenFoldersInPopup = fp;
-                if (bool.TryParse(ini.Read("MoveToCurrentDesktopOnShow"), out mtd)) s.MoveToCurrentDesktopOnShow = mtd;
-                if (bool.TryParse(ini.Read("EditMode"), out em)) s.EditMode = em;
+                if (int.TryParse(read("StartupWidth"), out w)) s.StartupWidth = w;
+                if (int.TryParse(read("StartupHeight"), out h)) s.StartupHeight = h;
+                if (int.TryParse(read("WindowX"), out x)) s.WindowX = x;
+                if (int.TryParse(read("WindowY"), out y)) s.WindowY = y;
+                if (bool.TryParse(read("MinimizeToTray"), out m)) s.MinimizeToTray = m;
+                if (bool.TryParse(read("OpenFoldersInPopup"), out fp)) s.OpenFoldersInPopup = fp;
+                if (bool.TryParse(read("MoveToCurrentDesktopOnShow"), out mtd)) s.MoveToCurrentDesktopOnShow = mtd;
+                if (bool.TryParse(read("EditMode"), out em)) s.EditMode = em;
                 int ems;
-                if (int.TryParse(ini.Read("EditModeState"), out ems) && ems >= 0 && ems <= 2) s.EditModeState = ems;
+                if (int.TryParse(read("EditModeState"), out ems) && ems >= 0 && ems <= 2) s.EditModeState = ems;
 
                 bool gv;
-                if (bool.TryParse(ini.Read("GridVisible"), out gv)) s.GridVisible = gv;
-                string hk = ini.Read("HotkeyShow");
+                if (bool.TryParse(read("GridVisible"), out gv)) s.GridVisible = gv;
+                string hk = read("HotkeyShow");
                 if (!string.IsNullOrEmpty(hk)) s.HotkeyShow = hk;
 
                 bool mx;
-                if (bool.TryParse(ini.Read("MiniExplorerCtrlClick"), out mx)) s.MiniExplorerCtrlClick = mx;
+                if (bool.TryParse(read("MiniExplorerCtrlClick"), out mx)) s.MiniExplorerCtrlClick = mx;
 
                 int mexw, mexh, mexx, mexy;
-                if (int.TryParse(ini.Read("MiniExplorerW"), out mexw)) s.MiniExplorerW = mexw;
-                if (int.TryParse(ini.Read("MiniExplorerH"), out mexh)) s.MiniExplorerH = mexh;
-                if (int.TryParse(ini.Read("MiniExplorerX"), out mexx)) s.MiniExplorerX = mexx;
-                if (int.TryParse(ini.Read("MiniExplorerY"), out mexy)) s.MiniExplorerY = mexy;
+                if (int.TryParse(read("MiniExplorerW"), out mexw)) s.MiniExplorerW = mexw;
+                if (int.TryParse(read("MiniExplorerH"), out mexh)) s.MiniExplorerH = mexh;
+                if (int.TryParse(read("MiniExplorerX"), out mexx)) s.MiniExplorerX = mexx;
+                if (int.TryParse(read("MiniExplorerY"), out mexy)) s.MiniExplorerY = mexy;
                 bool mebm;
-                if (bool.TryParse(ini.Read("MiniExplorerBookmarks"), out mebm)) s.MiniExplorerBookmarks = mebm;
+                if (bool.TryParse(read("MiniExplorerBookmarks"), out mebm)) s.MiniExplorerBookmarks = mebm;
                 bool mtb;
-                if (bool.TryParse(ini.Read("MiniExplorerTopBar"), out mtb)) s.MiniExplorerTopBar = mtb;
+                if (bool.TryParse(read("MiniExplorerTopBar"), out mtb)) s.MiniExplorerTopBar = mtb;
                 int mcon;
-                if (int.TryParse(ini.Read("MiniExplorerConsole"), out mcon)) s.MiniExplorerConsole = mcon;
+                if (int.TryParse(read("MiniExplorerConsole"), out mcon)) s.MiniExplorerConsole = mcon;
                 int mbm;
-                if (int.TryParse(ini.Read("MiniExplorerBm"), out mbm)) s.MiniExplorerBm = mbm;
+                if (int.TryParse(read("MiniExplorerBm"), out mbm)) s.MiniExplorerBm = mbm;
                 int cfs;
-                if (int.TryParse(ini.Read("ConsoleFontSizeX10"), out cfs) && cfs >= 60 && cfs <= 280) s.ConsoleFontSizeX10 = cfs;
+                if (int.TryParse(read("ConsoleFontSizeX10"), out cfs) && cfs >= 60 && cfs <= 280) s.ConsoleFontSizeX10 = cfs;
 
                 int faеx;
-                if (int.TryParse(ini.Read("FolderAutoExitSeconds"), out faеx)) s.FolderAutoExitSeconds = faеx;
-                string fop = ini.ReadRaw("FolderOpenProgram");
+                if (int.TryParse(read("FolderAutoExitSeconds"), out faеx)) s.FolderAutoExitSeconds = faеx;
+                string fop = readRaw("FolderOpenProgram");
                 if (fop != null) s.FolderOpenProgram = fop;
-                string fopp = ini.Read("FolderOpenPreset");
+                string fopp = read("FolderOpenPreset");
                 if (fopp != null) s.FolderOpenPreset = fopp;
-                string fcon = ini.ReadRaw("FolderConsole");
+                string fcon = readRaw("FolderConsole");
                 if (fcon != null) s.FolderConsole = fcon;
-                string fconp = ini.Read("FolderConsolePreset");
+                string fconp = read("FolderConsolePreset");
                 if (fconp != null) s.FolderConsolePreset = fconp;
-                string lang = ini.Read("Language");
+                string lang = read("Language");
                 if (Loc.IsSupported(lang)) s.Language = lang.ToLowerInvariant();
-                string slp = ini.Read("SearchLangPair");
+                string slp = read("SearchLangPair");
                 if (Loc.IsSupported(slp)) s.SearchLangPair = slp.ToLowerInvariant();
                 else s.SearchLangPair = s.Language;
                 bool astr, astrm, tray, ktab;
-                if (bool.TryParse(ini.Read("AutoStart"), out astr)) s.AutoStart = astr;
-                if (bool.TryParse(ini.Read("AutoStartMinimized"), out astrm)) s.AutoStartMinimized = astrm;
-                if (bool.TryParse(ini.Read("TrayIconAlways"), out tray)) s.TrayIconAlways = tray;
-                if (bool.TryParse(ini.Read("KeepActiveTab"), out ktab)) s.KeepActiveTab = ktab;
-                string atab = ini.Read("ActiveTab");
+                if (bool.TryParse(read("AutoStart"), out astr)) s.AutoStart = astr;
+                if (bool.TryParse(read("AutoStartMinimized"), out astrm)) s.AutoStartMinimized = astrm;
+                if (bool.TryParse(read("TrayIconAlways"), out tray)) s.TrayIconAlways = tray;
+                if (bool.TryParse(read("KeepActiveTab"), out ktab)) s.KeepActiveTab = ktab;
+                string atab = read("ActiveTab");
                 if (atab != null) s.ActiveTab = atab;
-                string stab = ini.Read("ShowTabName");
+                string stab = read("ShowTabName");
                 if (stab != null) s.ShowTabName = stab;
 
                 int sfz;
-                if (int.TryParse(ini.Read("SearchFuzzyLevel"), out sfz)) s.SearchFuzzyLevel = sfz;
+                if (int.TryParse(read("SearchFuzzyLevel"), out sfz)) s.SearchFuzzyLevel = sfz;
                 bool sim, sip, sid, sist;
-                if (bool.TryParse(ini.Read("SearchInMeta"), out sim)) s.SearchInMeta = sim;
-                if (bool.TryParse(ini.Read("SearchInPaths"), out sip)) s.SearchInPaths = sip;
-                if (bool.TryParse(ini.Read("SearchInDesc"), out sid)) s.SearchInDesc = sid;
-                if (bool.TryParse(ini.Read("SearchInStart"), out sist)) s.SearchInStart = sist;
+                if (bool.TryParse(read("SearchInMeta"), out sim)) s.SearchInMeta = sim;
+                if (bool.TryParse(read("SearchInPaths"), out sip)) s.SearchInPaths = sip;
+                if (bool.TryParse(read("SearchInDesc"), out sid)) s.SearchInDesc = sid;
+                if (bool.TryParse(read("SearchInStart"), out sist)) s.SearchInStart = sist;
                 int sbfs, srfs;
-                if (int.TryParse(ini.Read("SearchBoxFontSize"), out sbfs)) s.SearchBoxFontSize = sbfs;
-                if (int.TryParse(ini.Read("SearchResultsFontSize"), out srfs)) s.SearchResultsFontSize = srfs;
+                if (int.TryParse(read("SearchBoxFontSize"), out sbfs)) s.SearchBoxFontSize = sbfs;
+                if (int.TryParse(read("SearchResultsFontSize"), out srfs)) s.SearchResultsFontSize = srfs;
 
-                if (int.TryParse(ini.Read("GridTransparency"), out gt)) s.GridTransparency = gt;
-                if (int.TryParse(ini.Read("AuraTransparency"), out gt)) s.AuraTransparency = Math.Max(0, Math.Min(100, gt));
-                if (int.TryParse(ini.Read("ActiveTabHighlight"), out gt)) s.ActiveTabHighlight = Math.Max(0, Math.Min(100, gt));
-                if (int.TryParse(ini.Read("GridColumns"), out gc)) s.GridColumns = gc;
-                if (int.TryParse(ini.Read("GridRows"), out gr)) s.GridRows = gr;
+                if (int.TryParse(read("GridTransparency"), out gt)) s.GridTransparency = gt;
+                if (int.TryParse(read("AuraTransparency"), out gt)) s.AuraTransparency = Math.Max(0, Math.Min(100, gt));
+                if (int.TryParse(read("ActiveTabHighlight"), out gt)) s.ActiveTabHighlight = Math.Max(0, Math.Min(100, gt));
+                if (int.TryParse(read("GridColumns"), out gc)) s.GridColumns = gc;
+                if (int.TryParse(read("GridRows"), out gr)) s.GridRows = gr;
                 int ger;
-                if (int.TryParse(ini.Read("GridExtraRows"), out ger)) s.GridExtraRows = Math.Max(0, Math.Min(500, ger));
-                if (int.TryParse(ini.Read("DefaultItemSize"), out dis)) s.DefaultItemSize = dis;
-                if (bool.TryParse(ini.Read("IsLightTheme"), out lt)) s.IsLightTheme = lt;
+                if (int.TryParse(read("GridExtraRows"), out ger)) s.GridExtraRows = Math.Max(0, Math.Min(500, ger));
+                if (int.TryParse(read("DefaultItemSize"), out dis)) s.DefaultItemSize = dis;
+                if (bool.TryParse(read("IsLightTheme"), out lt)) s.IsLightTheme = lt;
 
-                if (int.TryParse(ini.Read("IconScale"), out iscl)) s.IconScale = iscl;
+                if (int.TryParse(read("IconScale"), out iscl)) s.IconScale = iscl;
 
-                string val = ini.Read("FontItemsColor"); if (val != null) s.FontItemsColor = val;
-                val = ini.Read("FontItemsName"); if (val != null && val.Length > 0) s.FontItemsName = val;
-                if (int.TryParse(ini.Read("FontItemsSize"), out fis)) s.FontItemsSize = fis;
+                string val = read("FontItemsColor"); if (val != null) s.FontItemsColor = val;
+                val = read("FontItemsName"); if (val != null && val.Length > 0) s.FontItemsName = val;
+                if (int.TryParse(read("FontItemsSize"), out fis)) s.FontItemsSize = fis;
 
-                val = ini.Read("FontTabsColor"); if (val != null) s.FontTabsColor = val;
-                val = ini.Read("FontTabsName"); if (val != null && val.Length > 0) s.FontTabsName = val;
-                if (int.TryParse(ini.Read("FontTabsSize"), out fts)) s.FontTabsSize = fts;
+                val = read("FontTabsColor"); if (val != null) s.FontTabsColor = val;
+                val = read("FontTabsName"); if (val != null && val.Length > 0) s.FontTabsName = val;
+                if (int.TryParse(read("FontTabsSize"), out fts)) s.FontTabsSize = fts;
 
-                val = ini.Read("FontUiColor"); if (val != null) s.FontUiColor = val;
-                val = ini.Read("FontUiName"); if (val != null && val.Length > 0) s.FontUiName = val;
-                if (int.TryParse(ini.Read("FontUiSize"), out fus)) s.FontUiSize = fus;
+                val = read("FontUiColor"); if (val != null) s.FontUiColor = val;
+                val = read("FontUiName"); if (val != null && val.Length > 0) s.FontUiName = val;
+                if (int.TryParse(read("FontUiSize"), out fus)) s.FontUiSize = fus;
                 int fgs;
-                val = ini.Read("FontGroupsColor"); if (val != null) s.FontGroupsColor = val;
-                val = ini.Read("FontGroupsName"); if (val != null && val.Length > 0) s.FontGroupsName = val;
-                if (int.TryParse(ini.Read("FontGroupsSize"), out fgs)) s.FontGroupsSize = Math.Max(6, Math.Min(48, fgs));
-                if (int.TryParse(ini.Read("FontGroupsStyle"), out fgs)) s.FontGroupsStyle = Math.Max(0, Math.Min(3, fgs));
-                if (int.TryParse(ini.Read("FontGroupsAlign"), out fgs)) s.FontGroupsAlign = Math.Max(0, Math.Min(2, fgs));
-                val = ini.Read("GroupDefaultBgColor", "Settings", "__MISSING__"); if (val != "__MISSING__") s.GroupDefaultBgColor = val;
-                if (int.TryParse(ini.Read("GroupDefaultBgTransparency"), out fgs)) s.GroupDefaultBgTransparency = Math.Max(0, Math.Min(100, fgs));
-                if (int.TryParse(ini.Read("GroupDefaultBorderWidth"), out fgs)) s.GroupDefaultBorderWidth = Math.Max(0, Math.Min(12, fgs));
-                if (int.TryParse(ini.Read("GroupDefaultCornerRadius"), out fgs)) s.GroupDefaultCornerRadius = Math.Max(0, Math.Min(40, fgs));
-                bool gct; if (bool.TryParse(ini.Read("GroupDefaultCoverTiles"), out gct)) s.GroupDefaultCoverTiles = gct;
-                if (bool.TryParse(ini.Read("HideGroupCreateHint"), out gct)) s.HideGroupCreateHint = gct;
+                val = read("FontGroupsColor"); if (val != null) s.FontGroupsColor = val;
+                val = read("FontGroupsName"); if (val != null && val.Length > 0) s.FontGroupsName = val;
+                if (int.TryParse(read("FontGroupsSize"), out fgs)) s.FontGroupsSize = Math.Max(6, Math.Min(48, fgs));
+                if (int.TryParse(read("FontGroupsStyle"), out fgs)) s.FontGroupsStyle = Math.Max(0, Math.Min(3, fgs));
+                if (int.TryParse(read("FontGroupsAlign"), out fgs)) s.FontGroupsAlign = Math.Max(0, Math.Min(2, fgs));
+                val = readDef("GroupDefaultBgColor", "__MISSING__"); if (val != "__MISSING__") s.GroupDefaultBgColor = val;
+                if (int.TryParse(read("GroupDefaultBgTransparency"), out fgs)) s.GroupDefaultBgTransparency = Math.Max(0, Math.Min(100, fgs));
+                if (int.TryParse(read("GroupDefaultBorderWidth"), out fgs)) s.GroupDefaultBorderWidth = Math.Max(0, Math.Min(12, fgs));
+                if (int.TryParse(read("GroupDefaultCornerRadius"), out fgs)) s.GroupDefaultCornerRadius = Math.Max(0, Math.Min(40, fgs));
+                bool gct; if (bool.TryParse(read("GroupDefaultCoverTiles"), out gct)) s.GroupDefaultCoverTiles = gct;
+                if (bool.TryParse(read("HideGroupCreateHint"), out gct)) s.HideGroupCreateHint = gct;
 
                 int bd;
-                if (int.TryParse(ini.Read("BackupDays"), out bd)) s.BackupDays = Math.Max(0, Math.Min(365, bd));
-                val = ini.Read("LastBackupDate"); if (val != null) s.LastBackupDate = val;
+                if (int.TryParse(read("BackupDays"), out bd)) s.BackupDays = Math.Max(0, Math.Min(365, bd));
+                val = read("LastBackupDate"); if (val != null) s.LastBackupDate = val;
                 int smh;
-                if (int.TryParse(ini.Read("StartMenuSyncHours"), out smh)) s.StartMenuSyncHours = Math.Max(0, Math.Min(8760, smh));
-                val = ini.Read("LastSyncDate"); if (val != null) s.LastSyncDate = val;
+                if (int.TryParse(read("StartMenuSyncHours"), out smh)) s.StartMenuSyncHours = Math.Max(0, Math.Min(8760, smh));
+                val = read("LastSyncDate"); if (val != null) s.LastSyncDate = val;
                 bool ssh;
-                if (bool.TryParse(ini.Read("SearchSaveHistory"), out ssh)) s.SearchSaveHistory = ssh;
+                if (bool.TryParse(read("SearchSaveHistory"), out ssh)) s.SearchSaveHistory = ssh;
                 int sprl;
-                if (int.TryParse(ini.Read("SearchPastResultsLimit"), out sprl)) s.SearchPastResultsLimit = Math.Max(1, sprl);
+                if (int.TryParse(read("SearchPastResultsLimit"), out sprl)) s.SearchPastResultsLimit = Math.Max(1, sprl);
                 int srrl;
-                if (int.TryParse(ini.Read("SearchRegularResultsLimit"), out srrl)) s.SearchRegularResultsLimit = Math.Max(1, srrl);
+                if (int.TryParse(read("SearchRegularResultsLimit"), out srrl)) s.SearchRegularResultsLimit = Math.Max(1, srrl);
                 bool hkw;
-                if (bool.TryParse(ini.Read("HotkeyWin"), out hkw)) s.HotkeyWin = hkw;
+                if (bool.TryParse(read("HotkeyWin"), out hkw)) s.HotkeyWin = hkw;
                 // v0.6.5 shipped the Start button click capture bundled with the
                 // Win key; v0.6.6 split it into its own setting. An ini without
                 // the new key keeps the old behavior: the click capture follows
                 // HotkeyWin. From the first save on, the key exists and wins.
-                // (IniFile.Read returns "" for a missing key, never null.)
-                string hksRaw = ini.Read("HotkeyStartClick");
+                string hksRaw = read("HotkeyStartClick");
                 bool hks;
                 if (bool.TryParse(hksRaw, out hks)) s.HotkeyStartClick = hks;
                 else if (hksRaw.Length == 0 && s.HotkeyWin) s.HotkeyStartClick = true;
                 bool todc, sobdc;
-                if (bool.TryParse(ini.Read("TilesOpenByDoubleClick"), out todc)) s.TilesOpenByDoubleClick = todc;
-                if (bool.TryParse(ini.Read("SearchOpenByDoubleClick"), out sobdc)) s.SearchOpenByDoubleClick = sobdc;
-                val = ini.Read("SkinName"); if (val != null) s.SkinName = val;
+                if (bool.TryParse(read("TilesOpenByDoubleClick"), out todc)) s.TilesOpenByDoubleClick = todc;
+                if (bool.TryParse(read("SearchOpenByDoubleClick"), out sobdc)) s.SearchOpenByDoubleClick = sobdc;
+                val = read("SkinName"); if (val != null) s.SkinName = val;
                 bool frd, uce, uai;
-                if (bool.TryParse(ini.Read("FirstRunDone"), out frd)) s.FirstRunDone = frd;
-                if (bool.TryParse(ini.Read("UpdateCheckEnabled"), out uce)) s.UpdateCheckEnabled = uce;
-                if (bool.TryParse(ini.Read("UpdateAutoInstall"), out uai)) s.UpdateAutoInstall = uai;
+                if (bool.TryParse(read("FirstRunDone"), out frd)) s.FirstRunDone = frd;
+                if (bool.TryParse(read("UpdateCheckEnabled"), out uce)) s.UpdateCheckEnabled = uce;
+                if (bool.TryParse(read("UpdateAutoInstall"), out uai)) s.UpdateAutoInstall = uai;
                 int ucd;
-                if (int.TryParse(ini.Read("UpdateCheckDays"), out ucd)) s.UpdateCheckDays = Math.Max(1, Math.Min(365, ucd));
-                val = ini.Read("LastUpdateCheck"); if (val != null) s.LastUpdateCheck = val;
+                if (int.TryParse(read("UpdateCheckDays"), out ucd)) s.UpdateCheckDays = Math.Max(1, Math.Min(365, ucd));
+                val = read("LastUpdateCheck"); if (val != null) s.LastUpdateCheck = val;
 
                 bool l2r, lts, lte;
-                if (bool.TryParse(ini.Read("LabelTwoRows"), out l2r)) s.LabelTwoRows = l2r;
-                if (bool.TryParse(ini.Read("LabelTrimShortcut"), out lts)) s.LabelTrimShortcut = lts;
-                if (bool.TryParse(ini.Read("LabelTrimExtension"), out lte)) s.LabelTrimExtension = lte;
+                if (bool.TryParse(read("LabelTwoRows"), out l2r)) s.LabelTwoRows = l2r;
+                if (bool.TryParse(read("LabelTrimShortcut"), out lts)) s.LabelTrimShortcut = lts;
+                if (bool.TryParse(read("LabelTrimExtension"), out lte)) s.LabelTrimExtension = lte;
                 bool lcf;
-                if (bool.TryParse(ini.Read("LabelCtrlFullNames"), out lcf)) s.LabelCtrlFullNames = lcf;
+                if (bool.TryParse(read("LabelCtrlFullNames"), out lcf)) s.LabelCtrlFullNames = lcf;
                 int la2;
-                if (int.TryParse(ini.Read("LabelAlign2Rows"), out la2) && la2 >= 0 && la2 <= 2) s.LabelAlign2Rows = la2;
+                if (int.TryParse(read("LabelAlign2Rows"), out la2) && la2 >= 0 && la2 <= 2) s.LabelAlign2Rows = la2;
 
                 bool shb, cotc, aoasp;
-                if (bool.TryParse(ini.Read("ShowHelpButton"), out shb)) s.ShowHelpButton = shb;
-                if (bool.TryParse(ini.Read("CollapseOnTileClick"), out cotc)) s.CollapseOnTileClick = cotc;
-                if (bool.TryParse(ini.Read("AlwaysOpenAtSavedPos"), out aoasp)) s.AlwaysOpenAtSavedPos = aoasp;
+                if (bool.TryParse(read("ShowHelpButton"), out shb)) s.ShowHelpButton = shb;
+                if (bool.TryParse(read("CollapseOnTileClick"), out cotc)) s.CollapseOnTileClick = cotc;
+                if (bool.TryParse(read("AlwaysOpenAtSavedPos"), out aoasp)) s.AlwaysOpenAtSavedPos = aoasp;
 
                 // While a decorative skin is active, the light/dark flag is not
                 // an independent choice: derive it from the skin's brightness so

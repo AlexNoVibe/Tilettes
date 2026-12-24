@@ -502,7 +502,6 @@ namespace WinPanel
             foreach (var b in bookmarks) ExpandGroupRecursive(b);
             RebuildBookmarks();
 
-            this.Load += (s, e) => { StartShell(); };
             this.Shown += (s, e) => { try { fileList.Focus(); } catch { } };
             this.FormClosed += (s, e) =>
             {
@@ -1057,8 +1056,7 @@ namespace WinPanel
             try { if (!Directory.Exists(path)) return; } catch { return; }
             bool firstOpen = tabs.Count == 1 && activeTab != null && activeTab.History != null
                              && activeTab.History.Count <= 1 && Eq(activeTab.Path, path);
-            if (firstOpen) Navigate(path);
-            else NewTab(path);
+            if (!firstOpen) NewTab(path);
             if (!this.Visible) this.Show();
             else this.Activate();
         }
@@ -1512,7 +1510,7 @@ namespace WinPanel
                 var di = new DirectoryInfo(currentPath);
                 try
                 {
-                    foreach (var d in di.GetDirectories())
+                    foreach (var d in di.EnumerateDirectories())
                     {
                         if (entries.Count >= 800) { truncated = true; break; }
                         entries.Add(new DirEntry { Name = d.Name, FullPath = d.FullName, IsDir = true, Size = 0 });
@@ -1523,13 +1521,16 @@ namespace WinPanel
                 catch (DirectoryNotFoundException) { denied = true; }
                 try
                 {
-                    foreach (var f in di.GetFiles())
+                    if (!truncated)
                     {
-                        if (entries.Count >= 800) { truncated = true; break; }
-                        long len = 0;
-                        try { len = f.Length; } catch { }
-                        entries.Add(new DirEntry { Name = f.Name, FullPath = f.FullName, IsDir = false, Size = len });
-                        files++;
+                        foreach (var f in di.EnumerateFiles())
+                        {
+                            if (entries.Count >= 800) { truncated = true; break; }
+                            long len = 0;
+                            try { len = f.Length; } catch { }
+                            entries.Add(new DirEntry { Name = f.Name, FullPath = f.FullName, IsDir = false, Size = len });
+                            files++;
+                        }
                     }
                 }
                 catch (UnauthorizedAccessException) { denied = true; }

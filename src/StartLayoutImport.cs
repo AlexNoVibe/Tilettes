@@ -206,6 +206,7 @@ namespace WinPanel
                                       Dictionary<string, string[]> lnkByAumid, int gridColumns)
         {
             var res = new Result();
+            Dictionary<string, string> localLnkIndex = null;
             int cols = gridColumns < 4 ? 16 : gridColumns;
             Log(res, "grid columns: " + cols);
 
@@ -246,7 +247,7 @@ namespace WinPanel
             foreach (WGroup g in groups)
             {
                 var list = new List<Tile>();
-                foreach (WTile t in g.Tiles) Resolve(t, list, res, namesByAumid, lnkByAumid);
+                foreach (WTile t in g.Tiles) Resolve(t, list, res, namesByAumid, lnkByAumid, ref localLnkIndex);
                 if (list.Count > 0) placedGroups.Add(list);
             }
 
@@ -341,7 +342,8 @@ namespace WinPanel
 
         private static void Resolve(WTile t, List<Tile> list, Result res,
                                     Dictionary<string, string> namesByAumid,
-                                    Dictionary<string, string[]> lnkByAumid)
+                                    Dictionary<string, string[]> lnkByAumid,
+                                    ref Dictionary<string, string> localLnkIndex)
         {
             if (t.IsSecondary)
             {
@@ -428,8 +430,9 @@ namespace WinPanel
                 else
                 {
                     // the path names a file on the source PC; try the same
-                    // .lnk name in the local Start Menu folders before giving up
-                    string local = FindLocalLnk(Path.GetFileName(expanded));
+                    // .lnk name in the local Start Menu / Program Files index before giving up
+                    if (localLnkIndex == null) localLnkIndex = BuildLocalLnkIndex();
+                    string local = FindLocalLnk(localLnkIndex, Path.GetFileName(expanded));
                     if (local != null) target = local;
                 }
                 string lnkName = Path.GetFileNameWithoutExtension(expanded);
@@ -464,8 +467,12 @@ namespace WinPanel
             return aumid;
         }
 
-        private static string FindLocalLnk(string fileName)
+        // Single-pass index of .lnk file names under Start Menu and Program Files.
+        // Built once per BuildTab call so missing shortcut paths resolve in O(1)
+        // instead of re-walking Program Files for every unresolved tile.
+        private static Dictionary<string, string> BuildLocalLnkIndex()
         {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             string[] roots =
             {
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -480,12 +487,23 @@ namespace WinPanel
                 if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) continue;
                 try
                 {
-                    foreach (string hit in Directory.EnumerateFiles(root, fileName, SearchOption.AllDirectories))
-                        return hit;
+                    foreach (string hit in Directory.EnumerateFiles(root, "*.lnk", SearchOption.AllDirectories))
+                    {
+                        string fn = Path.GetFileName(hit);
+                        if (!string.IsNullOrEmpty(fn) && !map.ContainsKey(fn))
+                            map[fn] = hit;
+                    }
                 }
                 catch { }
             }
-            return null;
+            return map;
+        }
+
+        private static string FindLocalLnk(Dictionary<string, string> index, string fileName)
+        {
+            if (index == null || string.IsNullOrEmpty(fileName)) return null;
+            string hit;
+            return index.TryGetValue(fileName, out hit) ? hit : null;
         }
 
         // ---------- grid helpers ----------

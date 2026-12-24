@@ -1,8 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Text.RegularExpressions;
-using System.Xml.Serialization;
+using System.Xml;
 
 namespace WinPanel
 {
@@ -225,17 +226,87 @@ namespace WinPanel
             }
         }
 
+        private static List<FileTypeRule> ReadRules(string path)
+        {
+            var rs = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                IgnoreComments = true,
+                IgnoreWhitespace = true
+            };
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var xr = XmlReader.Create(fs, rs))
+            {
+                if (xr.MoveToContent() != XmlNodeType.Element || xr.Name != "ArrayOfFileTypeRule")
+                    throw new XmlException("Invalid FileTypes root element");
+                var list = new List<FileTypeRule>();
+                if (xr.IsEmptyElement) { xr.Read(); return list; }
+                xr.ReadStartElement();
+                while (xr.NodeType == XmlNodeType.Element)
+                {
+                    if (xr.Name == "FileTypeRule")
+                    {
+                        var r = new FileTypeRule();
+                        if (xr.IsEmptyElement) { xr.Read(); }
+                        else
+                        {
+                            xr.ReadStartElement();
+                            while (xr.NodeType == XmlNodeType.Element)
+                            {
+                                switch (xr.Name)
+                                {
+                                    case "Extension": r.Extension = xr.ReadElementContentAsString(); break;
+                                    case "IconPath": r.IconPath = xr.ReadElementContentAsString(); break;
+                                    case "OpenWith": r.OpenWith = xr.ReadElementContentAsString(); break;
+                                    case "OpenArgs": r.OpenArgs = xr.ReadElementContentAsString(); break;
+                                    default: xr.Skip(); break;
+                                }
+                            }
+                            xr.ReadEndElement();
+                        }
+                        list.Add(r);
+                    }
+                    else xr.Skip();
+                }
+                xr.ReadEndElement();
+                return list;
+            }
+        }
+
+        private static void WriteRules(string path, List<FileTypeRule> list)
+        {
+            var ws = new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true };
+            using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var w = XmlWriter.Create(fs, ws))
+            {
+                w.WriteStartDocument();
+                w.WriteStartElement("ArrayOfFileTypeRule");
+                if (list != null)
+                {
+                    foreach (var r in list)
+                    {
+                        if (r == null) continue;
+                        w.WriteStartElement("FileTypeRule");
+                        if (r.Extension != null) w.WriteElementString("Extension", r.Extension);
+                        if (r.IconPath != null) w.WriteElementString("IconPath", r.IconPath);
+                        if (r.OpenWith != null) w.WriteElementString("OpenWith", r.OpenWith);
+                        if (r.OpenArgs != null) w.WriteElementString("OpenArgs", r.OpenArgs);
+                        w.WriteEndElement();
+                    }
+                }
+                w.WriteEndElement();
+                w.WriteEndDocument();
+            }
+        }
+
         public static void Load(string path)
         {
             if (!File.Exists(path)) return;
             List<FileTypeRule> list = null;
             try
             {
-                var ser = new XmlSerializer(typeof(List<FileTypeRule>));
-                using (var fs = File.OpenRead(path))
-                {
-                    list = (List<FileTypeRule>)ser.Deserialize(fs);
-                }
+                list = ReadRules(path);
             }
             catch (Exception ex)
             {
@@ -251,9 +322,7 @@ namespace WinPanel
         {
             try
             {
-                var ser = new XmlSerializer(typeof(List<FileTypeRule>));
-                using (var fs = File.Create(path))
-                    ser.Serialize(fs, rules);
+                WriteRules(path, rules);
             }
             catch { }
         }
@@ -264,9 +333,7 @@ namespace WinPanel
         {
             try
             {
-                var ser = new XmlSerializer(typeof(List<FileTypeRule>));
-                using (var fs = File.Create(path))
-                    ser.Serialize(fs, list);
+                WriteRules(path, list);
             }
             catch { }
         }
@@ -275,21 +342,17 @@ namespace WinPanel
         {
             try
             {
-                var ser = new XmlSerializer(typeof(List<FileTypeRule>));
-                using (var fs = File.OpenRead(path))
+                var list = ReadRules(path);
+                if (list == null) return null;
+                var clean = new List<FileTypeRule>();
+                foreach (var r in list)
                 {
-                    var list = (List<FileTypeRule>)ser.Deserialize(fs);
-                    if (list == null) return null;
-                    var clean = new List<FileTypeRule>();
-                    foreach (var r in list)
-                    {
-                        string norm = NormalizePatternText(r.Extension);
-                        if (norm == null) continue;
-                        r.Extension = norm;
-                        clean.Add(r);
-                    }
-                    return clean;
+                    string norm = NormalizePatternText(r.Extension);
+                    if (norm == null) continue;
+                    r.Extension = norm;
+                    clean.Add(r);
                 }
+                return clean;
             }
             catch { return null; }
         }

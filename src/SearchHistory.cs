@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
-using System.Xml.Serialization;
+using System.Text;
+using System.Xml;
 
 namespace WinPanel
 {
@@ -42,11 +44,49 @@ namespace WinPanel
                 {
                     if (File.Exists(p))
                     {
-                        var ser = new XmlSerializer(typeof(List<SearchHistoryEntry>));
-                        using (var fs = new FileStream(p, FileMode.Open))
+                        var rs = new XmlReaderSettings
                         {
-                            var list = ser.Deserialize(fs) as List<SearchHistoryEntry>;
-                            if (list != null) entries = list;
+                            DtdProcessing = DtdProcessing.Prohibit,
+                            XmlResolver = null,
+                            IgnoreComments = true,
+                            IgnoreWhitespace = true
+                        };
+                        using (var fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.Read))
+                        using (var xr = XmlReader.Create(fs, rs))
+                        {
+                            if (xr.MoveToContent() != XmlNodeType.Element || xr.Name != "ArrayOfSearchHistoryEntry")
+                                throw new XmlException("Invalid SearchHistory root element");
+                            if (xr.IsEmptyElement) { xr.Read(); return; }
+                            xr.ReadStartElement();
+                            while (xr.NodeType == XmlNodeType.Element)
+                            {
+                                if (xr.Name == "SearchHistoryEntry")
+                                {
+                                    var e = new SearchHistoryEntry();
+                                    if (xr.IsEmptyElement) { xr.Read(); }
+                                    else
+                                    {
+                                        xr.ReadStartElement();
+                                        while (xr.NodeType == XmlNodeType.Element)
+                                        {
+                                            switch (xr.Name)
+                                            {
+                                                case "Query": e.Query = xr.ReadElementContentAsString(); break;
+                                                case "Name": e.Name = xr.ReadElementContentAsString(); break;
+                                                case "Path": e.Path = xr.ReadElementContentAsString(); break;
+                                                case "IsFolder": e.IsFolder = XmlConvert.ToBoolean(xr.ReadElementContentAsString()); break;
+                                                case "Count": e.Count = XmlConvert.ToInt32(xr.ReadElementContentAsString()); break;
+                                                case "LastUsed": e.LastUsed = xr.ReadElementContentAsString(); break;
+                                                default: xr.Skip(); break;
+                                            }
+                                        }
+                                        xr.ReadEndElement();
+                                    }
+                                    entries.Add(e);
+                                }
+                                else xr.Skip();
+                            }
+                            xr.ReadEndElement();
                         }
                     }
                 }
@@ -60,10 +100,29 @@ namespace WinPanel
             {
                 lock (Gate)
                 {
-                    var ser = new XmlSerializer(typeof(List<SearchHistoryEntry>));
-                    using (var fs = new FileStream(FilePath(), FileMode.Create))
+                    var ws = new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true };
+                    using (var fs = new FileStream(FilePath(), FileMode.Create, FileAccess.Write, FileShare.None))
+                    using (var w = XmlWriter.Create(fs, ws))
                     {
-                        ser.Serialize(fs, entries);
+                        w.WriteStartDocument();
+                        w.WriteStartElement("ArrayOfSearchHistoryEntry");
+                        if (entries != null)
+                        {
+                            foreach (var e in entries)
+                            {
+                                if (e == null) continue;
+                                w.WriteStartElement("SearchHistoryEntry");
+                                if (e.Query != null) w.WriteElementString("Query", e.Query);
+                                if (e.Name != null) w.WriteElementString("Name", e.Name);
+                                if (e.Path != null) w.WriteElementString("Path", e.Path);
+                                w.WriteElementString("IsFolder", e.IsFolder ? "true" : "false");
+                                w.WriteElementString("Count", e.Count.ToString(CultureInfo.InvariantCulture));
+                                if (e.LastUsed != null) w.WriteElementString("LastUsed", e.LastUsed);
+                                w.WriteEndElement();
+                            }
+                        }
+                        w.WriteEndElement();
+                        w.WriteEndDocument();
                     }
                 }
             }

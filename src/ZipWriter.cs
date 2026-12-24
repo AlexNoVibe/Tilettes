@@ -19,24 +19,37 @@ namespace WinPanel
             public long Uncompressed;
         }
 
-        private static uint[] crcTable;
+        private static volatile uint[] crcTable;
 
-        // Shared with ZipReader for CRC verification of restored entries.
-        internal static uint Crc32(byte[] buf, int len)
+        private static uint[] EnsureCrcTable()
         {
-            if (crcTable == null)
+            uint[] table = crcTable;
+            if (table == null)
             {
-                crcTable = new uint[256];
+                table = new uint[256];
                 for (uint i = 0; i < 256; i++)
                 {
                     uint c = i;
                     for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
-                    crcTable[i] = c;
+                    table[i] = c;
                 }
+                crcTable = table;
             }
-            uint crc = 0xFFFFFFFF;
-            for (int i = 0; i < len; i++) crc = crcTable[(crc ^ buf[i]) & 0xFF] ^ (crc >> 8);
-            return crc ^ 0xFFFFFFFF;
+            return table;
+        }
+
+        internal static uint Crc32Update(uint crc, byte[] buf, int offset, int count)
+        {
+            uint[] table = EnsureCrcTable();
+            int end = offset + count;
+            for (int i = offset; i < end; i++) crc = table[(crc ^ buf[i]) & 0xFF] ^ (crc >> 8);
+            return crc;
+        }
+
+        // Shared with ZipReader for CRC verification of restored entries.
+        internal static uint Crc32(byte[] buf, int len)
+        {
+            return Crc32Update(0xFFFFFFFF, buf, 0, len) ^ 0xFFFFFFFF;
         }
 
         // files: pairs of (entry name inside the archive, source file path).

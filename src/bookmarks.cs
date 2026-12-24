@@ -1,7 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Xml.Serialization;
+using System.Text;
+using System.Xml;
 
 namespace WinPanel
 {
@@ -33,17 +34,9 @@ namespace WinPanel
             {
                 try
                 {
-                    var serializer = new XmlSerializer(typeof(List<ExplorerBookmark>));
-                    using (var fs = new FileStream(path, FileMode.Open))
-                    {
-                        var list = (List<ExplorerBookmark>)serializer.Deserialize(fs);
-                        if (list != null)
-                        {
-                            MergeDefaults(list);
-                            return list;
-                        }
-                    }
-                    return new List<ExplorerBookmark>();
+                    var list = ReadList(path);
+                    MergeDefaults(list);
+                    return list;
                 }
                 catch (Exception ex)
                 {
@@ -56,6 +49,75 @@ namespace WinPanel
             try { Save(path, seeded); }
             catch { }
             return seeded;
+        }
+
+        private static List<ExplorerBookmark> ReadList(string path)
+        {
+            var rs = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                IgnoreComments = true,
+                IgnoreWhitespace = true
+            };
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var xr = XmlReader.Create(fs, rs))
+            {
+                if (xr.MoveToContent() != XmlNodeType.Element || xr.Name != "ArrayOfExplorerBookmark")
+                    throw new XmlException("Invalid Bookmarks root element");
+                return ReadBookmarkChildren(xr);
+            }
+        }
+
+        private static List<ExplorerBookmark> ReadBookmarkChildren(XmlReader xr)
+        {
+            var list = new List<ExplorerBookmark>();
+            if (xr.IsEmptyElement) { xr.Read(); return list; }
+            xr.ReadStartElement();
+            while (xr.NodeType == XmlNodeType.Element)
+            {
+                if (xr.Name == "ExplorerBookmark")
+                {
+                    var b = new ExplorerBookmark();
+                    if (xr.IsEmptyElement) { xr.Read(); }
+                    else
+                    {
+                        xr.ReadStartElement();
+                        while (xr.NodeType == XmlNodeType.Element)
+                        {
+                            switch (xr.Name)
+                            {
+                                case "Kind": b.Kind = xr.ReadElementContentAsString(); break;
+                                case "Name": b.Name = xr.ReadElementContentAsString(); break;
+                                case "Value": b.Value = xr.ReadElementContentAsString(); break;
+                                case "Children": b.Children = ReadBookmarkChildren(xr); break;
+                                default: xr.Skip(); break;
+                            }
+                        }
+                        xr.ReadEndElement();
+                    }
+                    list.Add(b);
+                }
+                else xr.Skip();
+            }
+            xr.ReadEndElement();
+            return list;
+        }
+
+        private static void WriteBookmark(XmlWriter w, ExplorerBookmark b)
+        {
+            w.WriteStartElement("ExplorerBookmark");
+            if (b.Kind != null) w.WriteElementString("Kind", b.Kind);
+            if (b.Name != null) w.WriteElementString("Name", b.Name);
+            if (b.Value != null) w.WriteElementString("Value", b.Value);
+            if (b.Children != null)
+            {
+                w.WriteStartElement("Children");
+                foreach (var ch in b.Children)
+                    if (ch != null) WriteBookmark(w, ch);
+                w.WriteEndElement();
+            }
+            w.WriteEndElement();
         }
 
         // Adds command groups that appeared after the user's bookmarks.xml was
@@ -97,10 +159,19 @@ namespace WinPanel
         {
             try
             {
-                var serializer = new XmlSerializer(typeof(List<ExplorerBookmark>));
-                using (var fs = new FileStream(path, FileMode.Create))
+                var ws = new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true };
+                using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var w = XmlWriter.Create(fs, ws))
                 {
-                    serializer.Serialize(fs, list != null ? list : new List<ExplorerBookmark>());
+                    w.WriteStartDocument();
+                    w.WriteStartElement("ArrayOfExplorerBookmark");
+                    if (list != null)
+                    {
+                        foreach (var b in list)
+                            if (b != null) WriteBookmark(w, b);
+                    }
+                    w.WriteEndElement();
+                    w.WriteEndDocument();
                 }
             }
             catch

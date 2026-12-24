@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
-using System.Xml.Serialization;
+using System.Text;
+using System.Xml;
 
 namespace WinPanel
 {
@@ -112,10 +114,6 @@ namespace WinPanel
             Tabs = new List<TabData>();
         }
 
-        // One shared serializer: constructing XmlSerializer is expensive and Save is
-        // called after every drag/rename/move with a ~300 KB document on the UI thread.
-        private static readonly XmlSerializer serializer = new XmlSerializer(typeof(Records));
-
         public static Records Load(string path)
         {
             if (!File.Exists(path))
@@ -123,12 +121,9 @@ namespace WinPanel
 
             try
             {
-                using (var fs = new FileStream(path, FileMode.Open))
-                {
-                    var r = (Records)serializer.Deserialize(fs);
-                    if (r.Tabs == null || r.Tabs.Count == 0) return GetDefaultRecords();
-                    return r;
-                }
+                var r = ReadFromFile(path);
+                if (r.Tabs == null || r.Tabs.Count == 0) return GetDefaultRecords();
+                return r;
             }
             catch (Exception ex)
             {
@@ -150,15 +145,303 @@ namespace WinPanel
         {
             try
             {
-                using (var fs = new FileStream(path, FileMode.Create))
+                var ws = new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true };
+                using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var w = XmlWriter.Create(fs, ws))
                 {
-                    serializer.Serialize(fs, this);
+                    w.WriteStartDocument();
+                    w.WriteStartElement("Records");
+                    w.WriteStartElement("Tabs");
+                    if (Tabs != null)
+                    {
+                        foreach (var tab in Tabs)
+                        {
+                            if (tab == null) continue;
+                            WriteTab(w, tab);
+                        }
+                    }
+                    w.WriteEndElement(); // Tabs
+                    w.WriteEndElement(); // Records
+                    w.WriteEndDocument();
                 }
             }
             catch (Exception ex)
             {
                 AppLog.Write("Records.Save", ex);
             }
+        }
+
+        private static void WriteStr(XmlWriter w, string name, string val)
+        {
+            if (val != null) w.WriteElementString(name, val);
+        }
+
+        private static void WriteInt(XmlWriter w, string name, int val)
+        {
+            w.WriteElementString(name, val.ToString(CultureInfo.InvariantCulture));
+        }
+
+        private static void WriteBool(XmlWriter w, string name, bool val)
+        {
+            w.WriteElementString(name, val ? "true" : "false");
+        }
+
+        private static void WriteTab(XmlWriter w, TabData tab)
+        {
+            w.WriteStartElement("TabData");
+            WriteStr(w, "Name", tab.Name);
+            WriteBool(w, "IsGridLayout", tab.IsGridLayout);
+            WriteInt(w, "Row", tab.Row);
+            WriteStr(w, "Kind", tab.Kind);
+            WriteStr(w, "TabColor", tab.TabColor);
+            WriteInt(w, "TabAlpha", tab.TabAlpha);
+            WriteStr(w, "BgColor", tab.BgColor);
+            WriteInt(w, "BgAlpha", tab.BgAlpha);
+            if (tab.Items != null)
+            {
+                w.WriteStartElement("Items");
+                foreach (var it in tab.Items)
+                    if (it != null) WriteItem(w, it);
+                w.WriteEndElement();
+            }
+            if (tab.Groups != null)
+            {
+                w.WriteStartElement("Groups");
+                foreach (var g in tab.Groups)
+                    if (g != null) WriteGroup(w, g);
+                w.WriteEndElement();
+            }
+            w.WriteEndElement();
+        }
+
+        private static void WriteItem(XmlWriter w, ShortcutItem it)
+        {
+            w.WriteStartElement("ShortcutItem");
+            WriteStr(w, "Path", it.Path);
+            WriteStr(w, "Name", it.Name);
+            WriteInt(w, "X", it.X);
+            WriteInt(w, "Y", it.Y);
+            WriteInt(w, "GridX", it.GridX);
+            WriteInt(w, "GridY", it.GridY);
+            WriteInt(w, "Size", it.Size);
+            WriteBool(w, "IsFolder", it.IsFolder);
+            WriteStr(w, "CustomIconPath", it.CustomIconPath);
+            WriteStr(w, "ShortDescription", it.ShortDescription);
+            WriteStr(w, "Src", it.Src);
+            WriteBool(w, "IsUwp", it.IsUwp);
+            WriteStr(w, "AuraColor", it.AuraColor);
+            WriteInt(w, "AuraAlpha", it.AuraAlpha);
+            if (it.Children != null)
+            {
+                w.WriteStartElement("Children");
+                foreach (var ch in it.Children)
+                    if (ch != null) WriteItem(w, ch);
+                w.WriteEndElement();
+            }
+            w.WriteEndElement();
+        }
+
+        private static void WriteGroup(XmlWriter w, TileGroup g)
+        {
+            w.WriteStartElement("TileGroup");
+            WriteStr(w, "Name", g.Name);
+            WriteInt(w, "X", g.X);
+            WriteInt(w, "Y", g.Y);
+            WriteInt(w, "W", g.W);
+            WriteInt(w, "H", g.H);
+            WriteInt(w, "FixedW", g.FixedW);
+            WriteInt(w, "FixedH", g.FixedH);
+            WriteStr(w, "BgColor", g.BgColor);
+            WriteInt(w, "BgAlpha", g.BgAlpha);
+            WriteInt(w, "BorderWidth", g.BorderWidth);
+            WriteInt(w, "CornerRadius", g.CornerRadius);
+            WriteBool(w, "KeepTileBg", g.KeepTileBg);
+            WriteStr(w, "FontName", g.FontName);
+            WriteInt(w, "FontSize", g.FontSize);
+            WriteStr(w, "FontStyle", g.FontStyle);
+            WriteStr(w, "FontAlign", g.FontAlign);
+            WriteStr(w, "FontColor", g.FontColor);
+            w.WriteEndElement();
+        }
+
+        private static Records ReadFromFile(string path)
+        {
+            var rs = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                IgnoreComments = true,
+                IgnoreWhitespace = true
+            };
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var xr = XmlReader.Create(fs, rs))
+            {
+                var rec = new Records();
+                if (xr.MoveToContent() != XmlNodeType.Element || xr.Name != "Records")
+                    throw new XmlException("Invalid Records root element");
+                if (xr.IsEmptyElement) { xr.Read(); return rec; }
+                xr.ReadStartElement();
+                while (xr.NodeType == XmlNodeType.Element)
+                {
+                    if (xr.Name == "Tabs")
+                    {
+                        if (xr.IsEmptyElement) { xr.Read(); }
+                        else
+                        {
+                            xr.ReadStartElement();
+                            while (xr.NodeType == XmlNodeType.Element)
+                            {
+                                if (xr.Name == "TabData") rec.Tabs.Add(ReadTab(xr));
+                                else xr.Skip();
+                            }
+                            xr.ReadEndElement();
+                        }
+                    }
+                    else
+                    {
+                        xr.Skip();
+                    }
+                }
+                xr.ReadEndElement();
+                return rec;
+            }
+        }
+
+        private static string ReadStr(XmlReader xr)
+        {
+            return xr.ReadElementContentAsString();
+        }
+
+        private static int ReadInt(XmlReader xr)
+        {
+            return XmlConvert.ToInt32(xr.ReadElementContentAsString());
+        }
+
+        private static bool ReadBool(XmlReader xr)
+        {
+            return XmlConvert.ToBoolean(xr.ReadElementContentAsString());
+        }
+
+        private static TabData ReadTab(XmlReader xr)
+        {
+            var tab = new TabData();
+            if (xr.IsEmptyElement) { xr.Read(); return tab; }
+            xr.ReadStartElement();
+            while (xr.NodeType == XmlNodeType.Element)
+            {
+                switch (xr.Name)
+                {
+                    case "Name": tab.Name = ReadStr(xr); break;
+                    case "IsGridLayout": tab.IsGridLayout = ReadBool(xr); break;
+                    case "Row": tab.Row = ReadInt(xr); break;
+                    case "Kind": tab.Kind = ReadStr(xr); break;
+                    case "TabColor": tab.TabColor = ReadStr(xr); break;
+                    case "TabAlpha": tab.TabAlpha = ReadInt(xr); break;
+                    case "BgColor": tab.BgColor = ReadStr(xr); break;
+                    case "BgAlpha": tab.BgAlpha = ReadInt(xr); break;
+                    case "Items":
+                        tab.Items = ReadItemList(xr);
+                        break;
+                    case "Groups":
+                        tab.Groups = ReadGroupList(xr);
+                        break;
+                    default: xr.Skip(); break;
+                }
+            }
+            xr.ReadEndElement();
+            return tab;
+        }
+
+        private static List<ShortcutItem> ReadItemList(XmlReader xr)
+        {
+            var list = new List<ShortcutItem>();
+            if (xr.IsEmptyElement) { xr.Read(); return list; }
+            xr.ReadStartElement();
+            while (xr.NodeType == XmlNodeType.Element)
+            {
+                if (xr.Name == "ShortcutItem") list.Add(ReadItem(xr));
+                else xr.Skip();
+            }
+            xr.ReadEndElement();
+            return list;
+        }
+
+        private static ShortcutItem ReadItem(XmlReader xr)
+        {
+            var it = new ShortcutItem();
+            if (xr.IsEmptyElement) { xr.Read(); return it; }
+            xr.ReadStartElement();
+            while (xr.NodeType == XmlNodeType.Element)
+            {
+                switch (xr.Name)
+                {
+                    case "Path": it.Path = ReadStr(xr); break;
+                    case "Name": it.Name = ReadStr(xr); break;
+                    case "X": it.X = ReadInt(xr); break;
+                    case "Y": it.Y = ReadInt(xr); break;
+                    case "GridX": it.GridX = ReadInt(xr); break;
+                    case "GridY": it.GridY = ReadInt(xr); break;
+                    case "Size": it.Size = ReadInt(xr); break;
+                    case "IsFolder": it.IsFolder = ReadBool(xr); break;
+                    case "CustomIconPath": it.CustomIconPath = ReadStr(xr); break;
+                    case "ShortDescription": it.ShortDescription = ReadStr(xr); break;
+                    case "Src": it.Src = ReadStr(xr); break;
+                    case "IsUwp": it.IsUwp = ReadBool(xr); break;
+                    case "AuraColor": it.AuraColor = ReadStr(xr); break;
+                    case "AuraAlpha": it.AuraAlpha = ReadInt(xr); break;
+                    case "Children": it.Children = ReadItemList(xr); break;
+                    default: xr.Skip(); break;
+                }
+            }
+            xr.ReadEndElement();
+            return it;
+        }
+
+        private static List<TileGroup> ReadGroupList(XmlReader xr)
+        {
+            var list = new List<TileGroup>();
+            if (xr.IsEmptyElement) { xr.Read(); return list; }
+            xr.ReadStartElement();
+            while (xr.NodeType == XmlNodeType.Element)
+            {
+                if (xr.Name == "TileGroup") list.Add(ReadGroup(xr));
+                else xr.Skip();
+            }
+            xr.ReadEndElement();
+            return list;
+        }
+
+        private static TileGroup ReadGroup(XmlReader xr)
+        {
+            var g = new TileGroup();
+            if (xr.IsEmptyElement) { xr.Read(); return g; }
+            xr.ReadStartElement();
+            while (xr.NodeType == XmlNodeType.Element)
+            {
+                switch (xr.Name)
+                {
+                    case "Name": g.Name = ReadStr(xr); break;
+                    case "X": g.X = ReadInt(xr); break;
+                    case "Y": g.Y = ReadInt(xr); break;
+                    case "W": g.W = ReadInt(xr); break;
+                    case "H": g.H = ReadInt(xr); break;
+                    case "FixedW": g.FixedW = ReadInt(xr); break;
+                    case "FixedH": g.FixedH = ReadInt(xr); break;
+                    case "BgColor": g.BgColor = ReadStr(xr); break;
+                    case "BgAlpha": g.BgAlpha = ReadInt(xr); break;
+                    case "BorderWidth": g.BorderWidth = ReadInt(xr); break;
+                    case "CornerRadius": g.CornerRadius = ReadInt(xr); break;
+                    case "KeepTileBg": g.KeepTileBg = ReadBool(xr); break;
+                    case "FontName": g.FontName = ReadStr(xr); break;
+                    case "FontSize": g.FontSize = ReadInt(xr); break;
+                    case "FontStyle": g.FontStyle = ReadStr(xr); break;
+                    case "FontAlign": g.FontAlign = ReadStr(xr); break;
+                    case "FontColor": g.FontColor = ReadStr(xr); break;
+                    default: xr.Skip(); break;
+                }
+            }
+            xr.ReadEndElement();
+            return g;
         }
     }
 }

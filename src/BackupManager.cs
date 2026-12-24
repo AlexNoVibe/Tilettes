@@ -234,26 +234,36 @@ namespace WinPanel
             restoredCount = 0;
             try
             {
-                string reject = ValidateBackupZip(zipPath);
-                if (reject != null) return reject;
-
                 string baseDir = ResolveBaseDir();
-                var entries = ZipReader.List(zipPath);
-                foreach (var e in entries)
+                using (var zip = ZipReader.Open(zipPath))
                 {
-                    try
+                    bool hasSettings = false, hasRecords = false;
+                    foreach (var e in zip.Entries)
                     {
-                        string name = e.Name.Replace('\\', '/');
-                        if (name.EndsWith("/") || name.Length == 0) continue;              // folder entry
-                        // Old archives carry WinPanel.exe, current ones Tilettes.exe: never replace the exe.
-                        if (name.Equals("Tilettes.exe", StringComparison.OrdinalIgnoreCase) ||
-                            name.Equals("WinPanel.exe", StringComparison.OrdinalIgnoreCase)) continue;
-                        if (name.IndexOf("..") >= 0 || Path.IsPathRooted(name)) continue;  // stay inside the working dir
-                        string dest = Path.Combine(baseDir, name.Replace('/', Path.DirectorySeparatorChar));
-                        ZipReader.Extract(zipPath, e, dest);
-                        restoredCount++;
+                        string n = e.Name.Replace('\\', '/');
+                        if (n.Equals("settings.ini", StringComparison.OrdinalIgnoreCase)) hasSettings = true;
+                        if (n.Equals("records.xml", StringComparison.OrdinalIgnoreCase)) hasRecords = true;
                     }
-                    catch (Exception ex) { AppLog.Write("Restore entry " + e.Name, ex); }
+                    if (!hasSettings && !hasRecords)
+                        return Loc.S("This archive has no settings.ini / records.xml - it is not a Tilettes backup.",
+                                     "В архиве нет settings.ini / records.xml — это не бэкап Tilettes.");
+
+                    foreach (var e in zip.Entries)
+                    {
+                        try
+                        {
+                            string name = e.Name.Replace('\\', '/');
+                            if (name.EndsWith("/") || name.Length == 0) continue;              // folder entry
+                            // Old archives carry WinPanel.exe, current ones Tilettes.exe: never replace the exe.
+                            if (name.Equals("Tilettes.exe", StringComparison.OrdinalIgnoreCase) ||
+                                name.Equals("WinPanel.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                            if (name.IndexOf("..") >= 0 || Path.IsPathRooted(name)) continue;  // stay inside the working dir
+                            string dest = Path.Combine(baseDir, name.Replace('/', Path.DirectorySeparatorChar));
+                            zip.Extract(e, dest);
+                            restoredCount++;
+                        }
+                        catch (Exception ex) { AppLog.Write("Restore entry " + e.Name, ex); }
+                    }
                 }
                 if (restoredCount == 0)
                     return Loc.S("Nothing was restored - see log.txt", "Ничего не восстановлено — подробности в log.txt");
