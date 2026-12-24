@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Text;
@@ -26,6 +27,7 @@ namespace WinPanel.Tests
             failed = 0;
             failures.Clear();
             anyGroupRun = false;
+            Stopwatch totalSw = Stopwatch.StartNew();
 
             tempDir = Path.Combine(Path.GetTempPath(), "tilettes_ut_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
@@ -57,7 +59,9 @@ namespace WinPanel.Tests
                 try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
             }
 
-            Console.WriteLine("Tests passed: " + passed + ", failed: " + failed);
+            totalSw.Stop();
+            Console.WriteLine("Tests passed: " + passed + ", failed: " + failed +
+                " (" + totalSw.ElapsedMilliseconds + " ms)");
             if (failures.Count > 0)
             {
                 foreach (string f in failures)
@@ -114,12 +118,22 @@ namespace WinPanel.Tests
             return ran;
         }
 
-        // Runs a single test group when it matches the filter.
-        private static void Group(string filter, string name, Action body)
+        // Runs a single test group when it matches the filter and reports its duration.
+        internal static bool Group(string filter, string name, Action body)
         {
-            if (!MatchFilter(name, filter)) return;
+            if (!MatchFilter(name, filter)) return false;
             anyGroupRun = true;
-            body();
+            Stopwatch sw = Stopwatch.StartNew();
+            try
+            {
+                body();
+            }
+            finally
+            {
+                sw.Stop();
+                Console.WriteLine("  [timing] " + name + ": " + sw.ElapsedMilliseconds + " ms");
+            }
+            return true;
         }
 
         internal static bool MatchFilter(string name, string filter)
@@ -311,7 +325,7 @@ namespace WinPanel.Tests
             CheckEq("ResolveShortcutFolder follows redirect", folder, MainForm.ResolveShortcutFolder(lnkHop1, true));
         }
 
-        private static void WriteSyntheticLnk(string outPath, string ansiBase, string ansiSuffix, string uniBase, string uniSuffix, string workingDirUtf16)
+        internal static void WriteSyntheticLnk(string outPath, string ansiBase, string ansiSuffix, string uniBase, string uniSuffix, string workingDirUtf16)
         {
             using (var ms = new MemoryStream())
             using (var bw = new BinaryWriter(ms))

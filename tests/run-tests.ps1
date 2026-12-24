@@ -1,10 +1,30 @@
 param(
     # Optional substring filter over test group names, e.g.
     #   powershell -File tests\run-tests.ps1 -Filter TestIniFile
-    [string]$Filter = ""
+    [string]$Filter = "",
+    # Skip the x86 PowerShell run (the x86 compile check always runs).
+    [switch]$SkipX86,
+    # Internal mode: execute an already-compiled test DLL in the current PowerShell process.
+    [string]$RunAssembly = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+function Invoke-TestAssemblyInProcess([string]$DllPath, [string]$FilterValue) {
+    $asm = [System.Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes($DllPath))
+    $runner = $asm.GetType("WinPanel.Tests.Runner")
+    if ($FilterValue -ne "") {
+        $runAll = $runner.GetMethod("RunAll", [Type[]]@([string]))
+        return [int]$runAll.Invoke($null, @($FilterValue))
+    } else {
+        $runAll = $runner.GetMethod("RunAll", [Type[]]@())
+        return [int]$runAll.Invoke($null, @())
+    }
+}
+
+if ($RunAssembly -ne "") {
+    exit (Invoke-TestAssemblyInProcess $RunAssembly $Filter)
+}
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $tmpDir = Join-Path $repoRoot "_tmp"
@@ -16,7 +36,8 @@ if (-not (Test-Path $csc)) {
 }
 
 $dll86 = Join-Path $tmpDir "check_x86.dll"
-$dllTest = Join-Path $tmpDir "TilettesTests.dll"
+$dllTest64 = Join-Path $tmpDir "TilettesTests.dll"
+$dllTest86 = Join-Path $tmpDir "TilettesTests_x86.dll"
 
 try {
     $srcFiles = (Get-ChildItem -Path (Join-Path $repoRoot "src") -Filter "*.cs").FullName
@@ -28,7 +49,7 @@ try {
         $testFiles += $extraFiles.FullName
     }
 
-    # 1) Compile-check x86 (no .exe created)
+    # 1) Compile-check x86 (pure src/*.cs, no .exe created)
     & $csc /nologo /target:library /platform:x86 /optimize+ "/out:$dll86" $srcFiles
     if ($LASTEXITCODE -ne 0) {
         throw "x86 compile check failed (exit $LASTEXITCODE)"
@@ -36,25 +57,55 @@ try {
     Write-Host "BUILD x86=OK"
 
     # 2) Compile x64 (with unit tests) and execute Runner.RunAll()
-    & $csc /nologo /target:library /platform:x64 /optimize+ "/out:$dllTest" $srcFiles $testFiles
+    & $csc /nologo /target:library /platform:x64 /optimize+ "/out:$dllTest64" $srcFiles $testFiles
     if ($LASTEXITCODE -ne 0) {
         throw "x64 test compile failed (exit $LASTEXITCODE)"
     }
     Write-Host "BUILD x64=OK"
 
-    $asm = [System.Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes($dllTest))
-    $runner = $asm.GetType("WinPanel.Tests.Runner")
-    if ($Filter -ne "") {
-        $runAll = $runner.GetMethod("RunAll", [Type[]]@([string]))
-        $rc = [int]$runAll.Invoke($null, @($Filter))
+    $ps64 = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $ps86 = Join-Path $env:SystemRoot "SysWOW64\WindowsPowerShell\v1.0\powershell.exe"
+    $selfScript = $PSCommandPath
+
+    # 3) Run x64 tests (in-process when already x64, else via System32 PowerShell)
+    Write-Host "=== RUN x64 ==="
+    if ([IntPtr]::Size -eq 8) {
+        $rc64 = Invoke-TestAssemblyInProcess $dllTest64 $Filter
     } else {
-        $runAll = $runner.GetMethod("RunAll", [Type[]]@())
-        $rc = [int]$runAll.Invoke($null, @())
+        $args64 = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $selfScript, "-RunAssembly", $dllTest64)
+        if ($Filter -ne "") { $args64 += @("-Filter", $Filter) }
+        & $ps64 @args64
+        $rc64 = $LASTEXITCODE
     }
-    if ($rc -ne 0) {
-        exit $rc
+    if ($rc64 -ne 0) {
+        exit $rc64
+    }
+
+    # 4) Run x86 tests under SysWOW64 PowerShell when available
+    if (-not $SkipX86) {
+        if (-not (Test-Path $ps86)) {
+            Write-Host "RUN x86=SKIP (SysWOW64 PowerShell not found)"
+        } else {
+            & $csc /nologo /target:library /platform:x86 /optimize+ "/out:$dllTest86" $srcFiles $testFiles
+            if ($LASTEXITCODE -ne 0) {
+                throw "x86 test compile failed (exit $LASTEXITCODE)"
+            }
+            Write-Host "BUILD x86-tests=OK"
+            Write-Host "=== RUN x86 ==="
+            if ([IntPtr]::Size -eq 4) {
+                $rc86 = Invoke-TestAssemblyInProcess $dllTest86 $Filter
+            } else {
+                $args86 = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $selfScript, "-RunAssembly", $dllTest86)
+                if ($Filter -ne "") { $args86 += @("-Filter", $Filter) }
+                & $ps86 @args86
+                $rc86 = $LASTEXITCODE
+            }
+            if ($rc86 -ne 0) {
+                exit $rc86
+            }
+        }
     }
 }
 finally {
-    Remove-Item $dll86, $dllTest -ErrorAction SilentlyContinue
+    Remove-Item $dll86, $dllTest64, $dllTest86 -ErrorAction SilentlyContinue
 }
