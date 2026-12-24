@@ -189,17 +189,6 @@ namespace WinPanel
         // State for folder navigation
         private Dictionary<TabData, Stack<ShortcutItem>> tabNavigations = new Dictionary<TabData, Stack<ShortcutItem>>();
 
-        [System.Runtime.InteropServices.DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
-        private static extern IntPtr CreateRoundRectRgn
-        (
-            int nLeftRect,
-            int nTopRect,
-            int nRightRect,
-            int nBottomRect,
-            int nWidthEllipse,
-            int nHeightEllipse
-        );
-
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         public static extern int SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
         [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -9727,8 +9716,6 @@ namespace WinPanel
         private const int TileGap = 6;
         private const int Pad = 6;
 
-        [System.Runtime.InteropServices.DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
-        private static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         public static extern int SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
@@ -9918,8 +9905,7 @@ namespace WinPanel
 
         private void UpdateRegion()
         {
-            if (this.Region != null) this.Region.Dispose();
-            this.Region = System.Drawing.Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
+            GdiRegion.ApplyRoundRect(this, 15, 15);
         }
 
         private void Rebuild()
@@ -12017,8 +12003,6 @@ namespace WinPanel
     // Removing a folder shows a red warning that everything inside will be deleted too.
     public class ConfirmDialog : Form
     {
-        [System.Runtime.InteropServices.DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
-        private static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
 
         // okText = caption of the confirm button (null → "Удалить", red button).
         // cancelVisible=false turns the dialog into an info box with a single
@@ -12106,7 +12090,7 @@ namespace WinPanel
             }
             this.CancelButton = cancelBtn ?? okBtn;
 
-            this.Region = System.Drawing.Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
+            GdiRegion.ApplyRoundRect(this, 15, 15);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -12179,8 +12163,6 @@ namespace WinPanel
         private TextBox textBox;
         private bool accepted;
 
-        [System.Runtime.InteropServices.DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
-        private static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
 
         private DescriptionDialog(ShortcutItem item, string subject)
         {
@@ -12246,7 +12228,7 @@ namespace WinPanel
             int btnH = fh + 12;
             int btnTop = textBox.Bottom + 14;
             this.ClientSize = new Size(470, btnTop + btnH + 16);
-            this.Region = System.Drawing.Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
+            GdiRegion.ApplyRoundRect(this, 15, 15);
 
             var cancel = new Button { Text = Loc.S("Cancel", "Отмена"), Left = 250, Top = btnTop, Width = 95, Height = btnH, DialogResult = DialogResult.Cancel, FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
             cancel.FlatAppearance.BorderSize = 0;
@@ -12323,8 +12305,6 @@ namespace WinPanel
             Color.FromArgb(52, 73, 94)     // dark slate
         };
 
-        [System.Runtime.InteropServices.DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
-        private static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
 
         private AuraDialog(string currentAura, int currentAlpha, string subject, string titlePrefix, string infoOverride)
         {
@@ -12494,7 +12474,7 @@ namespace WinPanel
             int bottom = Math.Max(custom.Bottom + 6, standard.Bottom + 6);
             int btnTop = bottom + 12;
             this.ClientSize = new Size(470, btnTop + btnH + 16);
-            this.Region = System.Drawing.Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
+            GdiRegion.ApplyRoundRect(this, 15, 15);
 
             var reset = new Button { Text = Loc.S("Reset", "Сбросить"), Left = 20, Top = btnTop, Width = 120, Height = btnH, Padding = new Padding(0), FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
             reset.FlatAppearance.BorderSize = 0;
@@ -12637,8 +12617,6 @@ namespace WinPanel
         private Panel preview;
         private Button selectedSwatch;
 
-        [System.Runtime.InteropServices.DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
-        private static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
 
         private GroupStyleDialog(TileGroup grp)
         {
@@ -12981,7 +12959,7 @@ namespace WinPanel
             int btnH = fh + 12;
             int btnTop = cmbFontAlign.Bottom + 16;
             this.ClientSize = new Size(470, btnTop + btnH + 16);
-            this.Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
+            GdiRegion.ApplyRoundRect(this, 15, 15);
 
             var reset = new Button { Text = Loc.S("Reset", "Сбросить"), Left = 20, Top = btnTop, Width = 120, Height = btnH, Padding = new Padding(0), FlatStyle = FlatStyle.Flat, BackColor = panel, ForeColor = txt };
             reset.FlatAppearance.BorderSize = 0;
@@ -13122,8 +13100,6 @@ namespace WinPanel
     {
         private bool dontShowAgain;
 
-        [System.Runtime.InteropServices.DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
-        private static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
 
         private GroupHintDialog()
         {
@@ -13181,7 +13157,7 @@ namespace WinPanel
             int btnH = fh + 14;
             int btnTop = body.Bottom + 16;
             this.ClientSize = new Size(dlgW, btnTop + btnH + 16);
-            this.Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
+            GdiRegion.ApplyRoundRect(this, 15, 15);
 
             var btnDontShow = new Button
             {

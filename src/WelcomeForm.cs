@@ -33,8 +33,6 @@ namespace WinPanel
         private Panel ill, flagRow;
         private int winW;
 
-        [System.Runtime.InteropServices.DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
-        private static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern int SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
@@ -72,7 +70,7 @@ namespace WinPanel
 
             BuildLayout();
 
-            this.Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
+            GdiRegion.ApplyRoundRect(this, 15, 15);
             this.Paint += (s, e) =>
             {
                 using (var pen = new Pen(Color.FromArgb(120, textColor)))
@@ -80,7 +78,7 @@ namespace WinPanel
             };
             this.Resize += (s, e) =>
             {
-                try { this.Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15)); } catch { }
+                try { GdiRegion.ApplyRoundRect(this, 15, 15); } catch { }
             };
         }
 

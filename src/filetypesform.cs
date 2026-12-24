@@ -13,8 +13,6 @@ namespace WinPanel
     {
         public enum Mode { Icons, OpenWith }
 
-        [System.Runtime.InteropServices.DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
-        private static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern int SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
         [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -144,7 +142,7 @@ namespace WinPanel
             Reload();
             Loc.Walk(this);
 
-            this.Region = System.Drawing.Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
+            GdiRegion.ApplyRoundRect(this, 15, 15);
             this.FormClosed += (s, e) =>
             {
                 foreach (var img in previewCache.Values)

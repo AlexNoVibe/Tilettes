@@ -17,8 +17,6 @@ namespace WinPanel
     // Explorer style breadcrumb path bar and a small embedded console.
     public class MiniExplorerForm : Form
     {
-        [System.Runtime.InteropServices.DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
-        private static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
         [System.Runtime.InteropServices.DllImport("gdi32.dll")]
         private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
         [System.Runtime.InteropServices.DllImport("gdi32.dll")]
@@ -616,8 +614,7 @@ namespace WinPanel
         {
             try
             {
-                if (this.Region != null) this.Region.Dispose();
-                this.Region = System.Drawing.Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 12, 12));
+                GdiRegion.ApplyRoundRect(this, 12, 12);
             }
             catch { }
         }

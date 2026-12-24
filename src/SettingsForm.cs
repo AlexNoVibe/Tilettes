@@ -151,17 +151,6 @@ namespace WinPanel
         // unpacks it right after the dialog closes and reloads everything.
         public string RestoreZipPath { get; private set; }
 
-        [System.Runtime.InteropServices.DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
-        private static extern IntPtr CreateRoundRectRgn
-        (
-            int nLeftRect,
-            int nTopRect,
-            int nRightRect,
-            int nBottomRect,
-            int nWidthEllipse,
-            int nHeightEllipse
-        );
-
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         public static extern int SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
         [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -282,7 +271,7 @@ namespace WinPanel
                 try { if (tips != null) { tips.Dispose(); } } catch { }
             };
 
-            this.Region = System.Drawing.Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
+            GdiRegion.ApplyRoundRect(this, 15, 15);
 
             // All settings rows live in a scrollable panel; Save/Cancel sit on a
             // fixed bottom bar, so they are reachable at any window height.
@@ -763,7 +752,7 @@ namespace WinPanel
                 Text = Loc.S("Capture the Win key", "Захват клавиши Win"),
                 Left = 345,
                 Top = y,
-                Width = 235,
+                Width = 225,
                 Checked = settings.HotkeyWin,
                 ForeColor = textColor
             };
@@ -778,7 +767,7 @@ namespace WinPanel
                 Text = Loc.S("Capture Start button click", "Захват клика по кнопке Пуск"),
                 Left = 345,
                 Top = y,
-                Width = 235,
+                Width = 225,
                 Checked = settings.HotkeyStartClick,
                 ForeColor = textColor
             };
@@ -1875,9 +1864,7 @@ namespace WinPanel
             base.OnResize(eventargs);
             try
             {
-                var old = this.Region;
-                this.Region = System.Drawing.Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 15, 15));
-                if (old != null) old.Dispose();
+                GdiRegion.ApplyRoundRect(this, 15, 15);
             }
             catch { }
         }

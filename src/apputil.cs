@@ -1104,4 +1104,42 @@ namespace WinPanel
             }
         }
     }
+
+    internal static class GdiRegion
+    {
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteObject(IntPtr hObject);
+
+        // Region.FromHrgn copies the Win32 HRGN without taking ownership, so the
+        // native handle must be deleted immediately and any previous Region disposed.
+        internal static void ApplyRoundRect(System.Windows.Forms.Control control, int cornerW, int cornerH)
+        {
+            if (control == null || control.Width <= 0 || control.Height <= 0) return;
+            IntPtr hrgn = CreateRoundRectRgn(0, 0, control.Width, control.Height, cornerW, cornerH);
+            if (hrgn == IntPtr.Zero) return;
+            System.Drawing.Region next = null;
+            try
+            {
+                next = System.Drawing.Region.FromHrgn(hrgn);
+            }
+            finally
+            {
+                DeleteObject(hrgn);
+            }
+            System.Drawing.Region old = control.Region;
+            try
+            {
+                control.Region = next;
+            }
+            catch
+            {
+                if (next != null) next.Dispose();
+                throw;
+            }
+            if (old != null) old.Dispose();
+        }
+    }
 }
