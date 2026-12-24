@@ -237,7 +237,7 @@ namespace WinPanel.Tests
                 Directory.CreateDirectory(startDir);
                 string stPath = Path.Combine(Runner.tempDir, "ui_layout_settings.ini");
                 string savedLang = Loc.Lang;
-                string[] langs = new string[] { "en", "ru", "de", "ja" };
+                string[] langs = Loc.Languages;
                 int[] fontSizes = new int[] { 9, 13 };
                 var tabs = new List<string>();
                 tabs.Add("Main");
@@ -271,7 +271,17 @@ namespace WinPanel.Tests
                                 if (scrollPanel != null)
                                 {
                                     int badBounds = 0;
+                                    int clippedRight = 0;
+                                    int overlaps = 0;
                                     string firstBad = "";
+                                    string firstClip = "";
+                                    string firstOverlap = "";
+                                    int availW = scrollPanel.ClientSize.Width;
+                                    var visible = new List<Control>();
+                                    MethodInfo miGetState = typeof(Control).GetMethod("GetState",
+                                        BindingFlags.Instance | BindingFlags.NonPublic, null,
+                                        new Type[] { typeof(int) }, null);
+
                                     foreach (Control c in scrollPanel.Controls)
                                     {
                                         if (c.Width <= 0 || c.Height <= 0 || c.Left < -2 || c.Top < -2)
@@ -280,9 +290,51 @@ namespace WinPanel.Tests
                                             if (firstBad.Length == 0)
                                                 firstBad = c.GetType().Name + "(" + c.Text + "):" + c.Bounds;
                                         }
+                                        // Control.Visible is always false while the parent Form is unshown;
+                                        // GetState(2) (STATE_VISIBLE) reads the control's own Visible flag.
+                                        bool ownVisible = miGetState != null
+                                            ? (bool)miGetState.Invoke(c, new object[] { 2 })
+                                            : true;
+                                        if (ownVisible)
+                                        {
+                                            visible.Add(c);
+                                            if (availW > 0 && c.Right > availW + 2)
+                                            {
+                                                clippedRight++;
+                                                if (firstClip.Length == 0)
+                                                    firstClip = c.GetType().Name + "(" + c.Text + "):right=" + c.Right + ">w=" + availW;
+                                            }
+                                        }
                                     }
+
+                                    Runner.Check("UI SettingsForm audited visible controls " + tag,
+                                        visible.Count > 10, "visible=" + visible.Count);
+
+                                    // Check pairwise overlaps among visible sibling controls
+                                    // (allowing 1px border touch).
+                                    for (int i = 0; i < visible.Count; i++)
+                                    {
+                                        Rectangle a = visible[i].Bounds;
+                                        for (int j = i + 1; j < visible.Count; j++)
+                                        {
+                                            Rectangle b = visible[j].Bounds;
+                                            Rectangle inter = Rectangle.Intersect(a, b);
+                                            if (inter.Width > 1 && inter.Height > 1)
+                                            {
+                                                overlaps++;
+                                                if (firstOverlap.Length == 0)
+                                                    firstOverlap = visible[i].GetType().Name + "(" + visible[i].Text + ") vs " +
+                                                                   visible[j].GetType().Name + "(" + visible[j].Text + ") " + inter;
+                                            }
+                                        }
+                                    }
+
                                     Runner.Check("UI SettingsForm control bounds valid " + tag,
                                         badBounds == 0, "bad=" + badBounds + " first=" + firstBad);
+                                    Runner.Check("UI SettingsForm no right-edge clip " + tag,
+                                        clippedRight == 0, "clipped=" + clippedRight + " first=" + firstClip);
+                                    Runner.Check("UI SettingsForm no overlaps " + tag,
+                                        overlaps == 0, "overlaps=" + overlaps + " first=" + firstOverlap);
                                 }
                             }
 

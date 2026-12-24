@@ -18,9 +18,17 @@ namespace WinPanel
     // launch, in the background, so the panel always starts instantly.
     public static class BackupManager
     {
+        internal static string BaseDirOverride { get; set; }
+
+        private static string ResolveBaseDir()
+        {
+            if (!string.IsNullOrEmpty(BaseDirOverride)) return BaseDirOverride;
+            return AppDomain.CurrentDomain.BaseDirectory;
+        }
+
         public static string BackupDir()
         {
-            try { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "autoBackup"); }
+            try { return Path.Combine(ResolveBaseDir(), "autoBackup"); }
             catch { return "autoBackup"; }
         }
 
@@ -68,7 +76,7 @@ namespace WinPanel
                 string dir = BackupDir();
                 if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
 
-                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string baseDir = ResolveBaseDir();
                 var files = new List<KeyValuePair<string, string>>();
                 TryAdd(files, "settings.ini", Path.Combine(baseDir, "settings.ini"));
                 TryAdd(files, "records.xml", Path.Combine(baseDir, "records.xml"));
@@ -229,7 +237,7 @@ namespace WinPanel
                 string reject = ValidateBackupZip(zipPath);
                 if (reject != null) return reject;
 
-                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string baseDir = ResolveBaseDir();
                 var entries = ZipReader.List(zipPath);
                 foreach (var e in entries)
                 {

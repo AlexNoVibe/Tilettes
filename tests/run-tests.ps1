@@ -57,8 +57,8 @@ try {
     Write-Host "BUILD x86=OK"
 
     # 1b) Static handle-pairing audit on src/*.cs (GetHdc/ReleaseHdc, GetDC/ReleaseDC, token CloseHandle)
-    # Strip comments and string literals before matching so prose/literals do not cause false results.
-    $stripRx = [regex]'//[^\r\n]*|/\*[\s\S]*?\*/|@"(?:""|[^"])*"|"(?:\\.|[^"\\])*"'
+    # Strip comments, string literals, and char literals before matching so prose/literals do not cause false results.
+    $stripRx = [regex]'//[^\r\n]*|/\*[\s\S]*?\*/|@"(?:""|[^"])*"|"(?:\\.|[^"\\])*"|''(?:\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{1,4}|\\.|[^''\\])'''
     $handleIssues = @()
     foreach ($sf in $srcFiles) {
         $raw = [System.IO.File]::ReadAllText($sf)
@@ -78,6 +78,9 @@ try {
         $hasClose = ($text -match '\bCloseHandle\s*\(')
         if ($hasToken -and -not $hasClose) {
             $handleIssues += "${name}: token API without CloseHandle"
+        }
+        if ($name -ne "apputil.cs" -and ($text -match '\bFromHrgn\s*\(')) {
+            $handleIssues += "${name}: raw Region.FromHrgn outside GdiRegion"
         }
     }
     if ($handleIssues.Count -gt 0) {

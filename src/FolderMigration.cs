@@ -14,11 +14,16 @@ namespace WinPanel
     // one. No absolute paths are invented: only previously stored ones are fixed.
     public static class FolderMigration
     {
+        internal static string BaseDirOverride { get; set; }
+
         public static void RebaseIfNeeded()
         {
             try
             {
-                string cur = AppDomain.CurrentDomain.BaseDirectory; // ends with '\'
+                string cur = !string.IsNullOrEmpty(BaseDirOverride)
+                    ? BaseDirOverride
+                    : AppDomain.CurrentDomain.BaseDirectory; // ends with '\'
+                if (!cur.EndsWith("\\", StringComparison.Ordinal)) cur += "\\";
                 string iniPath = Path.Combine(cur, "settings.ini");
                 string last;
                 try { last = new IniFile(iniPath).Read("InstallDir"); }
