@@ -37,6 +37,7 @@ namespace WinPanel
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool ReleaseCapture();
 
+        internal static string BookmarksPathOverride { get; set; }
         private Settings settings;
         private string settingsPath;
         private Color bgColor, panelColor, hoverColor, textColor, dimColor, accentColor, listColor, consoleBg;
@@ -496,7 +497,9 @@ namespace WinPanel
             this.Controls.Add(hintLbl);
 
             // ---------- bookmarks data ----------
-            bookmarksPath = Path.Combine(Application.StartupPath, "bookmarks.xml");
+            bookmarksPath = !string.IsNullOrEmpty(BookmarksPathOverride)
+                ? BookmarksPathOverride
+                : Path.Combine(Application.StartupPath, "bookmarks.xml");
             bookmarks = BookmarksStore.Load(bookmarksPath);
             foreach (var b in bookmarks) ExpandGroupRecursive(b);
             RebuildBookmarks();

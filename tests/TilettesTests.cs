@@ -32,7 +32,9 @@ namespace WinPanel.Tests
             tempDir = Path.Combine(Path.GetTempPath(), "tilettes_ut_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
             string prevLogPath = AppLog.OverridePath;
+            string prevBookmarksPath = MiniExplorerForm.BookmarksPathOverride;
             AppLog.OverridePath = Path.Combine(tempDir, "test_log.txt");
+            MiniExplorerForm.BookmarksPathOverride = Path.Combine(tempDir, "test_bookmarks.xml");
             try
             {
                 Group(filter, "TestFolderOpenArgs", TestFolderOpenArgs);
@@ -56,6 +58,7 @@ namespace WinPanel.Tests
             finally
             {
                 AppLog.OverridePath = prevLogPath;
+                MiniExplorerForm.BookmarksPathOverride = prevBookmarksPath;
                 try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
             }
 

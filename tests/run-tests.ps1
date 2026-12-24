@@ -49,15 +49,44 @@ try {
         $testFiles += $extraFiles.FullName
     }
 
-    # 1) Compile-check x86 (pure src/*.cs, no .exe created)
-    & $csc /nologo /target:library /platform:x86 /optimize+ "/out:$dll86" $srcFiles
+    # 1) Compile-check x86 (pure src/*.cs, /warn:4, no .exe created)
+    & $csc /nologo /target:library /platform:x86 /warn:4 /optimize+ "/out:$dll86" $srcFiles
     if ($LASTEXITCODE -ne 0) {
         throw "x86 compile check failed (exit $LASTEXITCODE)"
     }
     Write-Host "BUILD x86=OK"
 
-    # 2) Compile x64 (with unit tests) and execute Runner.RunAll()
-    & $csc /nologo /target:library /platform:x64 /optimize+ "/out:$dllTest64" $srcFiles $testFiles
+    # 1b) Static handle-pairing audit on src/*.cs (GetHdc/ReleaseHdc, GetDC/ReleaseDC, token CloseHandle)
+    # Strip comments and string literals before matching so prose/literals do not cause false results.
+    $stripRx = [regex]'//[^\r\n]*|/\*[\s\S]*?\*/|@"(?:""|[^"])*"|"(?:\\.|[^"\\])*"'
+    $handleIssues = @()
+    foreach ($sf in $srcFiles) {
+        $raw = [System.IO.File]::ReadAllText($sf)
+        $text = $stripRx.Replace($raw, "")
+        $name = [System.IO.Path]::GetFileName($sf)
+        $getHdc = ([regex]::Matches($text, '\bGetHdc\s*\(')).Count
+        $relHdc = ([regex]::Matches($text, '\bReleaseHdc\s*\(')).Count
+        if ($getHdc -ne $relHdc) {
+            $handleIssues += "${name}: GetHdc=$getHdc ReleaseHdc=$relHdc"
+        }
+        $getDc = ([regex]::Matches($text, '\bGetDC\s*\(')).Count
+        $relDc = ([regex]::Matches($text, '\bReleaseDC\s*\(')).Count
+        if ($getDc -ne $relDc) {
+            $handleIssues += "${name}: GetDC=$getDc ReleaseDC=$relDc"
+        }
+        $hasToken = ($text -match '\bOpenProcessToken\s*\(') -or ($text -match '\bDuplicateTokenEx\s*\(')
+        $hasClose = ($text -match '\bCloseHandle\s*\(')
+        if ($hasToken -and -not $hasClose) {
+            $handleIssues += "${name}: token API without CloseHandle"
+        }
+    }
+    if ($handleIssues.Count -gt 0) {
+        throw ("Handle-pairing check failed: " + ($handleIssues -join "; "))
+    }
+    Write-Host "STATIC HANDLES=OK"
+
+    # 2) Compile x64 (with unit tests, /warn:4) and execute Runner.RunAll()
+    & $csc /nologo /target:library /platform:x64 /warn:4 /optimize+ "/out:$dllTest64" $srcFiles $testFiles
     if ($LASTEXITCODE -ne 0) {
         throw "x64 test compile failed (exit $LASTEXITCODE)"
     }
@@ -86,7 +115,7 @@ try {
         if (-not (Test-Path $ps86)) {
             Write-Host "RUN x86=SKIP (SysWOW64 PowerShell not found)"
         } else {
-            & $csc /nologo /target:library /platform:x86 /optimize+ "/out:$dllTest86" $srcFiles $testFiles
+            & $csc /nologo /target:library /platform:x86 /warn:4 /optimize+ "/out:$dllTest86" $srcFiles $testFiles
             if ($LASTEXITCODE -ne 0) {
                 throw "x86 test compile failed (exit $LASTEXITCODE)"
             }
