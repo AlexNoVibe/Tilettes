@@ -134,14 +134,26 @@ namespace WinPanel
         // Extracts a representative frame, scaled to max `width` pixels.
         public static Bitmap ExtractFrame(string path, int width)
         {
+            return ExtractFrame(path, width, true);
+        }
+
+        // Internal overload allowing callers that write their own disk cache entry
+        // (e.g. LoadMediaThumbnail) to skip writing a duplicate PNG.
+        internal static Bitmap ExtractFrame(string path, int width, bool saveToDisk)
+        {
             try
             {
-                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+                if (string.IsNullOrEmpty(path)) return null;
                 // No mtime in the key: the frame is pulled once and served from
                 // the cache folder afterwards - the manual rebuild regenerates.
+                // Check disk cache BEFORE File.Exists so sleeping/slow targets aren't stat'd.
                 string key = "mediaframe|" + path.ToLowerInvariant() + "|" + width;
-                Bitmap cached = IconExtractor.DiskCacheGetByKey(key) as Bitmap;
-                if (cached != null) return cached;
+                if (saveToDisk)
+                {
+                    Bitmap cached = IconExtractor.DiskCacheGetByKey(key) as Bitmap;
+                    if (cached != null) return cached;
+                }
+                if (!File.Exists(path)) return null;
 
                 Bitmap frame = ExtractFrameInternal(path);
                 if (frame == null) return null;
@@ -157,7 +169,7 @@ namespace WinPanel
                     frame.Dispose();
                     frame = scaled;
                 }
-                IconExtractor.DiskCachePutByKey(key, frame);
+                if (saveToDisk) IconExtractor.DiskCachePutByKey(key, frame);
                 return frame;
             }
             catch (Exception ex)
@@ -247,18 +259,31 @@ namespace WinPanel
                         if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0) break;
                         continue;
                     }
-                    Bitmap bmp = null;
                     try
                     {
-                        bmp = nv12 ? Nv12SampleToBitmap(sample, width) : SampleToBitmap(sample, absStride, width, bottomUp);
-                        if (bmp != null)
+                        if (nv12)
                         {
-                            if (firstFrame == null) firstFrame = bmp;
-                            if (!IsMostlyBlack(bmp)) { chosen = bmp; break; }
+                            bool isBlack;
+                            Bitmap bmp = Nv12SampleToBitmapIfWanted(sample, width, firstFrame == null, out isBlack);
+                            if (bmp != null)
+                            {
+                                if (firstFrame == null) firstFrame = bmp;
+                                if (!isBlack) { chosen = bmp; break; }
+                                if (!ReferenceEquals(bmp, firstFrame)) bmp.Dispose();
+                            }
+                        }
+                        else
+                        {
+                            Bitmap bmp = SampleToBitmap(sample, absStride, width, bottomUp);
+                            if (bmp != null)
+                            {
+                                if (firstFrame == null) firstFrame = bmp;
+                                if (!IsMostlyBlack(bmp)) { chosen = bmp; break; }
+                                if (!ReferenceEquals(bmp, firstFrame)) bmp.Dispose();
+                            }
                         }
                     }
                     finally { Marshal.ReleaseComObject(sample); }
-                    if (bmp != null && !ReferenceEquals(bmp, firstFrame) && !ReferenceEquals(bmp, chosen)) bmp.Dispose();
                     if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0) break;
                 }
                 if (chosen != null && firstFrame != null && !ReferenceEquals(firstFrame, chosen)) firstFrame.Dispose();
@@ -303,9 +328,12 @@ namespace WinPanel
         }
 
         // NV12 sample (Y plane + interleaved UV plane) -> BGRA bitmap.
+        // Inspects the Y plane BEFORE converting to RGB so dark intro frames
+        // skip the full-frame YUV->BGRA allocation and loop.
         // BT.601 studio swing, integer math; alpha is opaque.
-        private static Bitmap Nv12SampleToBitmap(IMFSample sample, int width)
+        private static Bitmap Nv12SampleToBitmapIfWanted(IMFSample sample, int width, bool keepEvenIfBlack, out bool isMostlyBlack)
         {
+            isMostlyBlack = true;
             IMFMediaBuffer buf;
             if (sample.ConvertToContiguousBuffer(out buf) < 0) return null;
             try
@@ -317,6 +345,25 @@ namespace WinPanel
                 {
                     int h = (int)((long)curLen * 2 / (3L * width));
                     if (h <= 0) return null;
+
+                    // Sample Y plane directly via Marshal.Copy per sampled row (no full RGB decode).
+                    int stepX = Math.Max(1, width / 40);
+                    int hits = 0, total = 0;
+                    long baseAddr = data.ToInt64();
+                    byte[] yRow = new byte[width];
+                    for (int y = 0; y < h; y += 4)
+                    {
+                        Marshal.Copy(new IntPtr(baseAddr + (long)y * width), yRow, 0, width);
+                        for (int x = 0; x < width; x += stepX)
+                        {
+                            total++;
+                            // Studio-swing BT.601: Y > 38 corresponds roughly to RGB > 25.
+                            if (yRow[x] > 38) hits++;
+                        }
+                    }
+                    isMostlyBlack = (total == 0 || hits < total / 10);
+                    if (isMostlyBlack && !keepEvenIfBlack) return null;
+
                     var nv = new byte[curLen];
                     Marshal.Copy(data, nv, 0, curLen);
                     var bgra = new byte[width * h * 4];
@@ -363,18 +410,18 @@ namespace WinPanel
                 var bd = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
                 try
                 {
-                    int step = Math.Max(4, bd.Stride / 40);
+                    int stride = bd.Stride;
+                    int step = Math.Max(4, (stride / 40) & ~3);
                     int hits = 0, total = 0;
+                    byte[] row = new byte[stride];
+                    long baseAddr = bd.Scan0.ToInt64();
                     for (int y = 0; y < bmp.Height; y += 4)
                     {
-                        for (int x = 0; x < bd.Stride - 4; x += step)
+                        Marshal.Copy(new IntPtr(baseAddr + (long)y * stride), row, 0, stride);
+                        for (int x = 0; x <= stride - 4; x += step)
                         {
-                            IntPtr p = new IntPtr(bd.Scan0.ToInt64() + (long)y * bd.Stride + x);
-                            byte b = Marshal.ReadByte(p, 0);
-                            byte gr = Marshal.ReadByte(p, 1);
-                            byte r = Marshal.ReadByte(p, 2);
                             total++;
-                            if (b > 24 || gr > 24 || r > 24) hits++;
+                            if (row[x] > 24 || row[x + 1] > 24 || row[x + 2] > 24) hits++;
                         }
                     }
                     return total == 0 || hits < total / 10;

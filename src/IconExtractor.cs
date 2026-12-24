@@ -95,7 +95,7 @@ namespace WinPanel
                 Image hit;
                 if (!IconCache.TryGetValue(key, out hit)) return null;
                 try { return (Image)hit.Clone(); }
-                catch { IconCache.Remove(key); return null; }
+                catch { IconCache.Remove(key); try { hit.Dispose(); } catch { } return null; }
             }
         }
 
@@ -272,9 +272,11 @@ namespace WinPanel
             try
             {
                 if (file == null || !File.Exists(file)) return null;
-                // Decode from bytes: new Bitmap(file) would keep the file locked.
+                // Decode from bytes and clone into a standalone Bitmap:
+                // new Bitmap(file) locks the file, and new Bitmap(ms) requires ms to stay alive for Save().
                 using (var ms = new MemoryStream(File.ReadAllBytes(file)))
-                    return new Bitmap(ms);
+                using (var tmp = Image.FromStream(ms, true, true))
+                    return new Bitmap(tmp);
             }
             catch { return null; }
         }
@@ -431,7 +433,15 @@ namespace WinPanel
         public static int ClearAllCaches()
         {
             int removed = 0;
-            lock (CacheGate) { IconCache.Clear(); IconCacheOrder.Clear(); }
+            lock (CacheGate)
+            {
+                foreach (var img in IconCache.Values)
+                {
+                    if (img != null) { try { img.Dispose(); } catch { } }
+                }
+                IconCache.Clear();
+                IconCacheOrder.Clear();
+            }
             try
             {
                 if (IconCacheDir != null)
@@ -546,7 +556,9 @@ public static Image GetIcon(string path, bool large)
                     img = DiskCacheGetByKey(key);
                     if (img == null)
                     {
-                        img = Image.FromFile(path);
+                        using (var ms = new MemoryStream(File.ReadAllBytes(path)))
+                        using (var tmp = Image.FromStream(ms, true, true))
+                            img = new Bitmap(tmp);
                         if (img != null) DiskCachePutByKey(key, img);
                     }
                 }

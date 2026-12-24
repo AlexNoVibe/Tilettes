@@ -119,8 +119,19 @@ namespace WinPanel
         // Fully measured row layouts (see PreparePanelSearchRow): rebuilt per query
         // and per list width, reused across the many repaints of the same results.
         private readonly Dictionary<int, PanelSearchRowLayout> panelSearchPrepared = new Dictionary<int, PanelSearchRowLayout>();
+        private readonly Dictionary<int, PastSearchRowLayout> panelSearchPastPrepared = new Dictionary<int, PastSearchRowLayout>();
         private int panelSearchPreparedWidth = -1;
         private int panelSearchPreparedLeft = -1;
+        private Font searchListFont;
+
+        private class PastSearchRowLayout
+        {
+            public int TextH;
+            public string QueryDisplay;
+            public int QueryW;
+            public int QueryHlStart, QueryHlLen;
+            public string NameDisplay; // null if not drawn
+        }
 
         private class PanelSearchRowLayout
         {
@@ -230,6 +241,9 @@ namespace WinPanel
         private TileGroup previewGroup;
         private Rectangle previewRect;        // cells
         private GroupSurface previewSurface;
+        private int previewLastCol = -1, previewLastRow = -1, previewLastSize = -1;
+        private TileControl previewLastTile;
+        private static readonly int WM_TASKBARCREATED = RegisterWindowMessageNative("TaskbarCreated");
 
         // Deferred (non-blocking) icon loading
         private readonly Queue<Action> iconQueue = new Queue<Action>();
@@ -642,6 +656,7 @@ namespace WinPanel
                 if (uiBtnFont9Bold != null) { try { uiBtnFont9Bold.Dispose(); } catch { } uiBtnFont9Bold = null; }
                 if (uiBtnFont10 != null) { try { uiBtnFont10.Dispose(); } catch { } uiBtnFont10 = null; }
                 if (uiBtnFont11 != null) { try { uiBtnFont11.Dispose(); } catch { } uiBtnFont11 = null; }
+                if (searchListFont != null) { try { searchListFont.Dispose(); } catch { } searchListFont = null; }
                 if (uiBtnFont11Bold != null) { try { uiBtnFont11Bold.Dispose(); } catch { } uiBtnFont11Bold = null; }
                 if (uiBtnFont12Bold != null) { try { uiBtnFont12Bold.Dispose(); } catch { } uiBtnFont12Bold = null; }
                 if (cachedSearchBoxFont != null) { try { cachedSearchBoxFont.Dispose(); } catch { } cachedSearchBoxFont = null; }
@@ -1080,6 +1095,11 @@ namespace WinPanel
             }
             const int WM_SIZING = 0x0214;
             const int WM_EXITSIZEMOVE = 0x0232;
+            const int WM_DISPLAYCHANGE = 0x007E;
+            if (m.Msg == WM_DISPLAYCHANGE || (WM_TASKBARCREATED != 0 && m.Msg == WM_TASKBARCREATED))
+            {
+                InvalidateStartButtonCache();
+            }
             if (m.Msg == WM_SIZING)
             {
                 // While the user drags a border: drop the rounded region so the whole
@@ -3021,8 +3041,42 @@ namespace WinPanel
         private void InvalidatePreparedSearchRows()
         {
             panelSearchPrepared.Clear();
+            panelSearchPastPrepared.Clear();
             panelSearchPreparedWidth = -1;
             panelSearchPreparedLeft = -1;
+        }
+
+        private void InvalidateSearchRowsForIcon(string key)
+        {
+            if (panelSearchList == null || panelSearchList.IsDisposed || !panelSearchList.IsHandleCreated) return;
+            try
+            {
+                Rectangle client = panelSearchList.ClientRectangle;
+                int total = panelSearchList.Items.Count;
+                for (int i = 0; i < total; i++)
+                {
+                    if (IsHeaderRow(i)) continue;
+                    string rKey = null;
+                    if (IsPastRow(i))
+                    {
+                        var he = panelSearchPast[i - 1];
+                        if (he != null) rKey = ((he.IsFolder ? "d:" : "f:") + (he.Path ?? "")).ToLowerInvariant();
+                    }
+                    else
+                    {
+                        int ri = i - PastBlockOffset();
+                        if (ri >= 0 && ri < panelSearchResults.Count)
+                        {
+                            var it = panelSearchResults[ri];
+                            if (it != null) rKey = ((it.IsFolder ? "d:" : "f:") + (it.Path ?? "")).ToLowerInvariant();
+                        }
+                    }
+                    if (!string.Equals(rKey, key, StringComparison.Ordinal)) continue;
+                    Rectangle rect = panelSearchList.GetItemRectangle(i);
+                    if (rect.IntersectsWith(client)) panelSearchList.Invalidate(rect);
+                }
+            }
+            catch { panelSearchList.Invalidate(); }
         }
 
         private PanelSearchRowLayout PreparePanelSearchRow(int index, int width, int boundsLeft)
@@ -3030,6 +3084,7 @@ namespace WinPanel
             if (width != panelSearchPreparedWidth || boundsLeft != panelSearchPreparedLeft)
             {
                 panelSearchPrepared.Clear();
+                panelSearchPastPrepared.Clear();
                 panelSearchPreparedWidth = width;
                 panelSearchPreparedLeft = boundsLeft;
             }
@@ -3038,7 +3093,7 @@ namespace WinPanel
 
             r = new PanelSearchRowLayout();
             var it = panelSearchResults[index];
-            Font f = this.Font;
+            Font f = panelSearchList.Font;
             int left = boundsLeft + 32;
 
             // Right column: for shortcuts both paths are shown (lnk -> target), the
@@ -3123,7 +3178,7 @@ namespace WinPanel
             int iconY = e.Bounds.Top + Math.Max(3, (panelSearchList.ItemHeight - 16) / 2);
             if (ic != null) g.DrawImage(ic, new Rectangle(e.Bounds.Left + 8, iconY, 16, 16));
 
-            Font f = this.Font;
+            Font f = panelSearchList.Font;
             Color acc = settings.IsLightTheme ? Color.FromArgb(0, 102, 204) : Color.FromArgb(96, 180, 255);
             bool light = settings.IsLightTheme;
             Color subColor = settings.IsLightTheme ? Color.FromArgb(120, 120, 125) : Color.FromArgb(150, 150, 155);
@@ -3206,7 +3261,7 @@ namespace WinPanel
                                     Bitmap old;
                                     if (panelSearchIcons.TryGetValue(gkey, out old) && old != null) old.Dispose();
                                     panelSearchIcons[gkey] = small;
-                                    if (gen == panelSearchGen) panelSearchList.Invalidate();
+                                    if (gen == panelSearchGen) InvalidateSearchRowsForIcon(gkey);
                                 }
                                 catch { if (small != null) try { small.Dispose(); } catch { } }
                             });
@@ -3237,12 +3292,12 @@ namespace WinPanel
                 Color lineColor = settings.IsLightTheme ? Color.FromArgb(208, 208, 212) : Color.FromArgb(58, 58, 62);
                 using (var pen = new Pen(lineColor))
                     e.Graphics.DrawLine(pen, e.Bounds.Left + 8, e.Bounds.Top + 3, e.Bounds.Right - 8, e.Bounds.Top + 3);
-                TextRenderer.DrawText(e.Graphics, caption, this.Font,
+                TextRenderer.DrawText(e.Graphics, caption, panelSearchList.Font,
                     new Point(e.Bounds.Left + 8, e.Bounds.Top + 5), subColor);
             }
             else
             {
-                TextRenderer.DrawText(e.Graphics, caption, this.Font,
+                TextRenderer.DrawText(e.Graphics, caption, panelSearchList.Font,
                     new Point(e.Bounds.Left + 8, e.Bounds.Top + 4), subColor);
             }
         }
@@ -3260,40 +3315,62 @@ namespace WinPanel
             int iconY = e.Bounds.Top + Math.Max(3, (panelSearchList.ItemHeight - 16) / 2);
             if (ic != null) g.DrawImage(ic, new Rectangle(e.Bounds.Left + 8, iconY, 16, 16));
 
-            Font f = this.Font;
+            Font f = panelSearchList.Font;
             Color acc = settings.IsLightTheme ? Color.FromArgb(0, 102, 204) : Color.FromArgb(96, 180, 255);
             bool light = settings.IsLightTheme;
             Color subColor = settings.IsLightTheme ? Color.FromArgb(120, 120, 125) : Color.FromArgb(150, 150, 155);
-            int ty = e.Bounds.Top + Math.Max(4, (panelSearchList.ItemHeight - TextRenderer.MeasureText("Ag", f).Height) / 2);
 
-            int maxW = e.Bounds.Width - 32 - 8;
-            string query = he.Query ?? "";
-            string qPart = query;
-            bool hl; int hs, hlen;
-            hl = UiText.FindHighlight(query.ToLowerInvariant(), panelSearchVariants, out hs, out hlen);
-            if (TextRenderer.MeasureText(qPart, f).Width > maxW && maxW > 30)
+            int width = e.Bounds.Width, boundsLeft = e.Bounds.Left;
+            if (width != panelSearchPreparedWidth || boundsLeft != panelSearchPreparedLeft)
             {
-                qPart = UiText.FitTail(qPart, f, maxW);
-                UiText.ClampHighlight(qPart, ref hl, ref hs, ref hlen);
+                panelSearchPrepared.Clear();
+                panelSearchPastPrepared.Clear();
+                panelSearchPreparedWidth = width;
+                panelSearchPreparedLeft = boundsLeft;
             }
-            UiText.DrawHighlighted(g, qPart, hl ? hs : -1, hl ? hlen : 0, f,
-                new Point(e.Bounds.Left + 32, ty), textColor, acc, light);
-
-            string name = he.Name ?? "";
-            if (name.Length > 0)
+            PastSearchRowLayout r;
+            if (!panelSearchPastPrepared.TryGetValue(e.Index, out r))
             {
-                int qw = TextRenderer.MeasureText(qPart, f).Width;
-                string arrow = "  →  ";
-                int aw = TextRenderer.MeasureText(arrow, f).Width;
-                int nameW = e.Bounds.Width - 32 - qw - aw - 8;
-                if (nameW > 20)
+                r = new PastSearchRowLayout();
+                r.TextH = TextRenderer.MeasureText("Ag", f).Height;
+                int maxW = width - 32 - 8;
+                string query = he.Query ?? "";
+                string qPart = query;
+                bool hl; int hs, hlen;
+                hl = UiText.FindHighlight(query.ToLowerInvariant(), panelSearchVariants, out hs, out hlen);
+                if (TextRenderer.MeasureText(qPart, f).Width > maxW && maxW > 30)
                 {
-                    string nPart = name;
-                    if (TextRenderer.MeasureText(nPart, f).Width > nameW)
-                        nPart = UiText.FitTail(nPart, f, nameW);
-                    TextRenderer.DrawText(g, arrow + nPart, f, new Point(e.Bounds.Left + 32 + qw, ty), subColor);
+                    qPart = UiText.FitTail(qPart, f, maxW);
+                    UiText.ClampHighlight(qPart, ref hl, ref hs, ref hlen);
                 }
+                r.QueryDisplay = qPart;
+                r.QueryHlStart = hl ? hs : -1;
+                r.QueryHlLen = hl ? hlen : 0;
+
+                string name = he.Name ?? "";
+                if (name.Length > 0)
+                {
+                    int qw = TextRenderer.MeasureText(qPart, f).Width;
+                    const string arrow = "  →  ";
+                    int aw = TextRenderer.MeasureText(arrow, f).Width;
+                    int nameW = width - 32 - qw - aw - 8;
+                    if (nameW > 20)
+                    {
+                        string nPart = name;
+                        if (TextRenderer.MeasureText(nPart, f).Width > nameW)
+                            nPart = UiText.FitTail(nPart, f, nameW);
+                        r.QueryW = qw;
+                        r.NameDisplay = arrow + nPart;
+                    }
+                }
+                panelSearchPastPrepared[e.Index] = r;
             }
+
+            int ty = e.Bounds.Top + Math.Max(4, (panelSearchList.ItemHeight - r.TextH) / 2);
+            UiText.DrawHighlighted(g, r.QueryDisplay, r.QueryHlStart, r.QueryHlLen, f,
+                new Point(boundsLeft + 32, ty), textColor, acc, light);
+            if (r.NameDisplay != null)
+                TextRenderer.DrawText(g, r.NameDisplay, f, new Point(boundsLeft + 32 + r.QueryW, ty), subColor);
         }
 
         // Applies the "search results" font from the settings and syncs the row height.
@@ -3301,7 +3378,12 @@ namespace WinPanel
         {
             try
             {
-                panelSearchList.Font = Settings.MakeFont(panelSearchList.Font.FontFamily.Name, Math.Max(7, Math.Min(30, settings.SearchResultsFontSize)));
+                string fam = panelSearchList.Font.FontFamily.Name;
+                Font nf = Settings.MakeFont(fam, Math.Max(7, Math.Min(30, settings.SearchResultsFontSize)));
+                Font old = searchListFont;
+                searchListFont = nf;
+                panelSearchList.Font = nf;
+                if (old != null && !ReferenceEquals(old, nf)) { try { old.Dispose(); } catch { } }
                 panelSearchList.ItemHeight = Math.Max(26, TextRenderer.MeasureText("Ag", panelSearchList.Font).Height + 10);
                 InvalidatePreparedSearchRows();
             }
@@ -3441,8 +3523,8 @@ namespace WinPanel
                 if (nCode >= 0)
                 {
                     int msg = wParam.ToInt32();
-                    var k = (KBDLLHOOKSTRUCT)System.Runtime.InteropServices.Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
-                    bool isWin = k.vkCode == VK_LWIN_LL || k.vkCode == VK_RWIN_LL;
+                    int vkCode = System.Runtime.InteropServices.Marshal.ReadInt32(lParam, 0);
+                    bool isWin = vkCode == VK_LWIN_LL || vkCode == VK_RWIN_LL;
                     if (winReinject && isWin)
                     {
                         winReinject = false;
@@ -3550,6 +3632,55 @@ namespace WinPanel
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool IsChild(IntPtr hWndParent, IntPtr hWnd);
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, EntryPoint = "RegisterWindowMessageW")]
+        private static extern int RegisterWindowMessageNative(string lpString);
+
+        private static IntPtr cachedPrimaryTray;
+        private static IntPtr cachedPrimaryStartBtn;
+        private static readonly List<KeyValuePair<IntPtr, IntPtr>> cachedSecondaryTrays = new List<KeyValuePair<IntPtr, IntPtr>>();
+        private static bool startCacheReady;
+
+        private static void InvalidateStartButtonCache()
+        {
+            startCacheReady = false;
+            cachedPrimaryTray = IntPtr.Zero;
+            cachedPrimaryStartBtn = IntPtr.Zero;
+            cachedSecondaryTrays.Clear();
+        }
+
+        private static void EnsureStartButtonCache()
+        {
+            if (startCacheReady && cachedPrimaryTray != IntPtr.Zero && IsWindow(cachedPrimaryTray))
+            {
+                bool ok = true;
+                for (int i = 0; i < cachedSecondaryTrays.Count; i++)
+                {
+                    if (!IsWindow(cachedSecondaryTrays[i].Key)) { ok = false; break; }
+                }
+                if (ok) return;
+            }
+            cachedSecondaryTrays.Clear();
+            cachedPrimaryTray = FindWindowNative("Shell_TrayWnd", null);
+            cachedPrimaryStartBtn = cachedPrimaryTray != IntPtr.Zero ? FindStartButtonInTray(cachedPrimaryTray) : IntPtr.Zero;
+            IntPtr sec = IntPtr.Zero;
+            while ((sec = FindWindowExNative(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+            {
+                cachedSecondaryTrays.Add(new KeyValuePair<IntPtr, IntPtr>(sec, FindStartButtonInTray(sec)));
+            }
+            startCacheReady = true;
+        }
+
+        private static IntPtr FindStartButtonInTray(IntPtr tray)
+        {
+            if (tray == IntPtr.Zero) return IntPtr.Zero;
+            IntPtr btn = FindWindowExNative(tray, IntPtr.Zero, "Start", null);
+            if (btn == IntPtr.Zero) btn = FindStartButtonNested(tray);
+            return btn;
+        }
+
         // Win32 WINDOWPLACEMENT: the native restore rectangle lives in
         // rcNormalPosition and is what every restore - WinForms' own, the
         // taskbar's, a ShowWindow - actually obeys.
@@ -3571,11 +3702,21 @@ namespace WinPanel
         {
             try
             {
-                if (IsStartButtonInTray(FindWindowNative("Shell_TrayWnd", null), pt)) return true;
-                IntPtr sec = IntPtr.Zero;
-                while ((sec = FindWindowExNative(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+                EnsureStartButtonCache();
+                if (cachedPrimaryTray != IntPtr.Zero && IsStartButtonInTray(cachedPrimaryTray, ref cachedPrimaryStartBtn, pt))
+                    return true;
+                for (int i = 0; i < cachedSecondaryTrays.Count; i++)
                 {
-                    if (IsStartButtonInTray(sec, pt)) return true;
+                    IntPtr tray = cachedSecondaryTrays[i].Key;
+                    IntPtr btn = cachedSecondaryTrays[i].Value;
+                    if (IsStartButtonInTray(tray, ref btn, pt))
+                    {
+                        if (btn != cachedSecondaryTrays[i].Value)
+                            cachedSecondaryTrays[i] = new KeyValuePair<IntPtr, IntPtr>(tray, btn);
+                        return true;
+                    }
+                    if (btn != cachedSecondaryTrays[i].Value)
+                        cachedSecondaryTrays[i] = new KeyValuePair<IntPtr, IntPtr>(tray, btn);
                 }
             }
             catch (Exception ex)
@@ -3589,23 +3730,24 @@ namespace WinPanel
             return false;
         }
 
-        private static bool IsStartButtonInTray(IntPtr tray, Point pt)
+        private static bool IsStartButtonInTray(IntPtr tray, ref IntPtr btn, Point pt)
         {
             if (tray == IntPtr.Zero) return false;
+            Win32Rect tr;
+            if (!GetWindowRectNative(tray, out tr)) return false;
+            // Fast bounding reject: 99%+ of clicks are outside the taskbar.
+            if (pt.X < tr.L || pt.X > tr.R || pt.Y < tr.T || pt.Y > tr.B) return false;
+            int tw = tr.R - tr.L, th = tr.B - tr.T;
+            if (tw <= 0 || th <= 0) return false;
             try
             {
                 IntPtr wnd = WindowFromPhysicalPoint(new NativePoint { X = pt.X, Y = pt.Y });
                 if (wnd == IntPtr.Zero || (wnd != tray && !IsChild(tray, wnd))) return false;
             }
             catch { }
-            Win32Rect tr;
-            if (!GetWindowRectNative(tray, out tr)) return false;
-            if (pt.X < tr.L || pt.X > tr.R || pt.Y < tr.T || pt.Y > tr.B) return false;
-            int tw = tr.R - tr.L, th = tr.B - tr.T;
-            if (tw <= 0 || th <= 0) return false;
-            
-            IntPtr btn = FindWindowExNative(tray, IntPtr.Zero, "Start", null);
-            if (btn == IntPtr.Zero) btn = FindStartButtonNested(tray);
+
+            if (btn == IntPtr.Zero || !IsWindow(btn))
+                btn = FindStartButtonInTray(tray);
             if (btn != IntPtr.Zero)
             {
                 Win32Rect r;
@@ -3644,28 +3786,34 @@ namespace WinPanel
                 if (nCode >= 0)
                 {
                     int msg = wParam.ToInt32();
-                    if (msg == WM_MOUSE_LDOWN_LL || msg == WM_MOUSE_LUP_LL)
+                    if (msg == WM_MOUSE_LUP_LL)
                     {
-                        var m = (MSLLHOOKSTRUCT)System.Runtime.InteropServices.Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
-                        bool modified = (Control.ModifierKeys & (Keys.Control | Keys.Shift | Keys.Alt)) != 0;
-                        bool inside = IsStartButtonClicked(m.pt);
-                        if (msg == WM_MOUSE_LDOWN_LL)
-                        {
-                            if (inside && !modified)
-                            {
-                                startClickSwallowed = true;
-                                try { BeginInvoke((MethodInvoker)delegate { ToggleByWinKey(); }); }
-                                catch { }
-                                return (IntPtr)1;
-                            }
-                            startClickSwallowed = false;
-                        }
-                        else if (startClickSwallowed)
+                        if (startClickSwallowed)
                         {
                             // pair of a swallowed down: eat the orphan up as well
                             startClickSwallowed = false;
                             return (IntPtr)1;
                         }
+                        return CallNextHookEx(startMouseHook, nCode, wParam, lParam);
+                    }
+                    if (msg == WM_MOUSE_LDOWN_LL)
+                    {
+                        bool modified = (Control.ModifierKeys & (Keys.Control | Keys.Shift | Keys.Alt)) != 0;
+                        if (modified)
+                        {
+                            startClickSwallowed = false;
+                            return CallNextHookEx(startMouseHook, nCode, wParam, lParam);
+                        }
+                        int mx = System.Runtime.InteropServices.Marshal.ReadInt32(lParam, 0);
+                        int my = System.Runtime.InteropServices.Marshal.ReadInt32(lParam, 4);
+                        if (IsStartButtonClicked(new Point(mx, my)))
+                        {
+                            startClickSwallowed = true;
+                            try { BeginInvoke((MethodInvoker)delegate { ToggleByWinKey(); }); }
+                            catch { }
+                            return (IntPtr)1;
+                        }
+                        startClickSwallowed = false;
                     }
                 }
             }
@@ -4359,7 +4507,7 @@ namespace WinPanel
                 }
                 Image img = ShellItemApi.GetShellThumbnail(path, size);
                 if (img == null && IsVideoFile(path))
-                    img = MediaFrame.ExtractFrame(path, 512); // own extractor + own cache
+                    img = MediaFrame.ExtractFrame(path, size, false); // skip duplicate mediaframe PNG write
                 if (img != null)
                 {
                     IconExtractor.DiskCachePutByKey(key, img);
@@ -4403,7 +4551,7 @@ namespace WinPanel
                 Image hit;
                 if (!MediaThumbCache.TryGetValue(key, out hit)) return null;
                 try { return (Image)hit.Clone(); }
-                catch { MediaThumbCache.Remove(key); return null; }
+                catch { MediaThumbCache.Remove(key); try { hit.Dispose(); } catch { } return null; }
             }
         }
 
@@ -4429,7 +4577,7 @@ namespace WinPanel
                     }
                 }
                 try { return (Image)img.Clone(); }
-                catch { MediaThumbCache.Remove(key); return null; }
+                catch { MediaThumbCache.Remove(key); try { img.Dispose(); } catch { } return null; }
             }
         }
 
@@ -4953,7 +5101,15 @@ namespace WinPanel
         // the old images for the rest of the session.
         internal static void ResetPreviewCaches()
         {
-            lock (MediaThumbGate) { MediaThumbCache.Clear(); MediaThumbOrder.Clear(); }
+            lock (MediaThumbGate)
+            {
+                foreach (var img in MediaThumbCache.Values)
+                {
+                    if (img != null) { try { img.Dispose(); } catch { } }
+                }
+                MediaThumbCache.Clear();
+                MediaThumbOrder.Clear();
+            }
             lock (FolderNoThumb) { FolderNoThumb.Clear(); FolderNoThumbOrder.Clear(); }
             lock (FolderComposeGate) { FolderComposeMemo.Clear(); FolderComposeOrder.Clear(); }
         }
@@ -7800,6 +7956,7 @@ namespace WinPanel
                 // so the logical grid slot is preserved. At scroll 0 this is a
                 // no-op and the layout is exactly as before.
                 var scroll = panel.AutoScrollPosition;
+                List<KeyValuePair<TileControl, Rectangle>> moves = null;
                 foreach (Control c in panel.Controls)
                 {
                     var part = c as GroupPart;
@@ -7816,7 +7973,43 @@ namespace WinPanel
                     int col = Math.Max(0, Math.Min(cols - s, tile.Item.GridX));
                     int row = Math.Max(0, tile.Item.GridY);
                     var bounds = new Rectangle(col * cellWidth + scroll.X, row * cellHeight + scroll.Y, s * cellWidth, s * cellHeight);
-                    if (tile.Bounds != bounds) tile.Bounds = bounds;
+                    if (tile.Bounds != bounds)
+                    {
+                        if (moves == null) moves = new List<KeyValuePair<TileControl, Rectangle>>();
+                        moves.Add(new KeyValuePair<TileControl, Rectangle>(tile, bounds));
+                    }
+                }
+                if (moves != null && moves.Count > 0)
+                {
+                    bool deferred = false;
+                    if (moves.Count > 1)
+                    {
+                        bool allHandles = true;
+                        for (int i = 0; i < moves.Count; i++)
+                            if (!moves[i].Key.IsHandleCreated) { allHandles = false; break; }
+                        if (allHandles)
+                        {
+                            IntPtr hd = BeginDeferWindowPos(moves.Count);
+                            if (hd != IntPtr.Zero)
+                            {
+                                const uint SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010, SWP_NOOWNERZORDER = 0x0200;
+                                for (int i = 0; i < moves.Count; i++)
+                                {
+                                    var kv = moves[i];
+                                    var b = kv.Value;
+                                    hd = DeferWindowPos(hd, kv.Key.Handle, IntPtr.Zero, b.X, b.Y, b.Width, b.Height,
+                                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                                    if (hd == IntPtr.Zero) break;
+                                }
+                                deferred = hd != IntPtr.Zero && EndDeferWindowPos(hd);
+                            }
+                        }
+                    }
+                    if (!deferred)
+                    {
+                        for (int i = 0; i < moves.Count; i++)
+                            moves[i].Key.Bounds = moves[i].Value;
+                    }
                 }
             }
             catch { }
@@ -7961,21 +8154,8 @@ namespace WinPanel
         // Finds the nearest free cell to (preferX, preferY) that fits a size x size item.
         // Returns the preferred cell when it is free. skipSet (optional) excludes a
         // whole group - the moving multi-selection does not collide with itself.
-        private Point FindFreeGridCell(List<ShortcutItem> items, ShortcutItem skip, int size, int cols, int rows, int preferX, int preferY, List<ShortcutItem> skipSet = null)
+        private Point FindFreeGridCellFromOcc(bool[,] occ, int size, int cols, int rows, int preferX, int preferY)
         {
-            var occ = new bool[rows, cols];
-            foreach (var it in items)
-            {
-                if (ReferenceEquals(it, skip)) continue;
-                if (skipSet != null && skipSet.Contains(it)) continue;
-                int s = Math.Min(ClampItemSize(it.Size), Math.Min(cols, rows));
-                int gx = Math.Max(0, Math.Min(cols - s, it.GridX));
-                int gy = Math.Max(0, Math.Min(rows - s, it.GridY));
-                for (int dy = 0; dy < s; dy++)
-                    for (int dx = 0; dx < s; dx++)
-                        if (gy + dy < rows && gx + dx < cols) occ[gy + dy, gx + dx] = true;
-            }
-
             if (CellFits(occ, cols, rows, preferX, preferY, size)) return new Point(preferX, preferY);
 
             Point best = new Point(-1, -1);
@@ -7996,6 +8176,50 @@ namespace WinPanel
                 }
             }
             return best;
+        }
+
+        private bool[,] BuildGridOcc(List<ShortcutItem> items, ShortcutItem skip, ICollection<ShortcutItem> skipSet, int cols, int rows)
+        {
+            var occ = new bool[rows, cols];
+            foreach (var it in items)
+            {
+                if (ReferenceEquals(it, skip)) continue;
+                if (skipSet != null && skipSet.Contains(it)) continue;
+                int s = Math.Min(ClampItemSize(it.Size), Math.Min(cols, rows));
+                int gx = Math.Max(0, Math.Min(cols - s, it.GridX));
+                int gy = Math.Max(0, Math.Min(rows - s, it.GridY));
+                for (int dy = 0; dy < s; dy++)
+                    for (int dx = 0; dx < s; dx++)
+                        if (gy + dy < rows && gx + dx < cols) occ[gy + dy, gx + dx] = true;
+            }
+            return occ;
+        }
+
+        private static void MarkGridOcc(bool[,] occ, int gx, int gy, int size, int cols, int rows)
+        {
+            int s = Math.Min(size, Math.Min(cols, rows));
+            int cx = Math.Max(0, Math.Min(cols - s, gx));
+            int cy = Math.Max(0, Math.Min(rows - s, gy));
+            for (int dy = 0; dy < s; dy++)
+                for (int dx = 0; dx < s; dx++)
+                    if (cy + dy < rows && cx + dx < cols) occ[cy + dy, cx + dx] = true;
+        }
+
+        private static void MarkGridOccExact(bool[,] occ, int gx, int gy, int size, int cols, int rows)
+        {
+            int x0 = Math.Max(0, gx);
+            int y0 = Math.Max(0, gy);
+            int x1 = Math.Min(cols, gx + size);
+            int y1 = Math.Min(rows, gy + size);
+            for (int y = y0; y < y1; y++)
+                for (int x = x0; x < x1; x++)
+                    occ[y, x] = true;
+        }
+
+        private Point FindFreeGridCell(List<ShortcutItem> items, ShortcutItem skip, int size, int cols, int rows, int preferX, int preferY, ICollection<ShortcutItem> skipSet = null)
+        {
+            var occ = BuildGridOcc(items, skip, skipSet, cols, rows);
+            return FindFreeGridCellFromOcc(occ, size, cols, rows, preferX, preferY);
         }
 
         // Places the item into the grid, shifting to a free cell when the preferred one is taken.
@@ -8026,7 +8250,7 @@ namespace WinPanel
         private void PlaceGroupInGrid(TabData tabData, List<TileControl> tiles, int dxCells, int dyCells, int cols, int rowsTotal)
         {
             var current = GetCurrentItems(tabData);
-            var group = new List<ShortcutItem>();
+            var group = new HashSet<ShortcutItem>();
             foreach (var t in tiles) group.Add(t.Item);
 
             // Stable placement order: reading order of the current positions.
@@ -8039,17 +8263,7 @@ namespace WinPanel
 
             // All-or-nothing first: the group keeps its shape when every
             // preferred slot is free at once (the group vacates its own cells).
-            var occ = new bool[rowsTotal, cols];
-            foreach (var it in current)
-            {
-                if (group.Contains(it)) continue;
-                int os = Math.Min(ClampItemSize(it.Size), Math.Min(cols, rowsTotal));
-                int gx = Math.Max(0, Math.Min(cols - os, it.GridX));
-                int gy = Math.Max(0, Math.Min(rowsTotal - os, it.GridY));
-                for (int dy = 0; dy < os; dy++)
-                    for (int dx = 0; dx < os; dx++)
-                        if (gy + dy < rowsTotal && gx + dx < cols) occ[gy + dy, gx + dx] = true;
-            }
+            var occ = BuildGridOcc(current, null, group, cols, rowsTotal);
             bool allFit = true;
             foreach (var t in ordered)
             {
@@ -8070,31 +8284,54 @@ namespace WinPanel
                 return;
             }
 
-            // Something blocks: place tile by tile from each preferred slot;
-            // pending holds the members not yet placed, so their old cells do
-            // not block the search, while the placed ones protect their new cells.
-            var pending = new List<ShortcutItem>(group);
+            // Something blocks: place tile by tile from each preferred slot,
+            // updating the shared occupancy matrix incrementally instead of
+            // rebuilding it per tile.
+            bool[,] occBig = null;
+            int rowsBig = Math.Max(rowsTotal, 1) * 3;
             foreach (var t in ordered)
             {
                 var it = t.Item;
                 int s = ClampItemSize(it.Size);
                 int px = it.GridX + dxCells;
                 int py = it.GridY + dyCells;
-                Point cell = FindFreeGridCell(current, null, s, cols, rowsTotal, px, py, pending);
-                if (cell.X < 0)
-                    cell = FindFreeGridCell(current, null, s, cols, Math.Max(rowsTotal, s) * 3, px, py, pending);
+                Point cell = FindFreeGridCellFromOcc(occ, s, cols, rowsTotal, px, py);
                 if (cell.X >= 0)
                 {
                     it.GridX = cell.X;
                     it.GridY = cell.Y;
+                    MarkGridOcc(occ, cell.X, cell.Y, s, cols, rowsTotal);
+                    if (occBig != null) MarkGridOcc(occBig, cell.X, cell.Y, s, cols, rowsBig);
                 }
                 else
                 {
-                    // Grid completely full: keep the preferred slot, clamped.
-                    it.GridX = Math.Max(0, Math.Min(cols - s, px));
-                    it.GridY = Math.Max(0, py);
+                    int needRows = Math.Max(rowsTotal, s) * 3;
+                    if (occBig == null || needRows > rowsBig)
+                    {
+                        rowsBig = Math.Max(rowsBig, needRows);
+                        occBig = BuildGridOcc(current, null, group, cols, rowsBig);
+                        foreach (var prev in ordered)
+                        {
+                            if (ReferenceEquals(prev, t)) break;
+                            MarkGridOcc(occBig, prev.Item.GridX, prev.Item.GridY, ClampItemSize(prev.Item.Size), cols, rowsBig);
+                        }
+                    }
+                    cell = FindFreeGridCellFromOcc(occBig, s, cols, rowsBig, px, py);
+                    if (cell.X >= 0)
+                    {
+                        it.GridX = cell.X;
+                        it.GridY = cell.Y;
+                        MarkGridOccExact(occBig, cell.X, cell.Y, s, cols, rowsBig);
+                        MarkGridOccExact(occ, cell.X, cell.Y, s, cols, rowsTotal);
+                    }
+                    else
+                    {
+                        // Grid completely full: keep the preferred slot, clamped.
+                        it.GridX = Math.Max(0, Math.Min(cols - s, px));
+                        it.GridY = Math.Max(0, py);
+                    }
                 }
-                pending.Remove(it);
+                group.Remove(it);
             }
         }
 
@@ -8400,6 +8637,12 @@ namespace WinPanel
             // The dragged tile's own cell rect (same math as the drop path).
             int col = Math.Max(0, Math.Min(cols - s, (tile.Left + cellWidth / 2) / cellWidth));
             int row = Math.Max(0, (tile.Top - panel.AutoScrollPosition.Y + cellHeight / 2) / cellHeight);
+            if (ReferenceEquals(previewLastTile, tile) && col == previewLastCol && row == previewLastRow && s == previewLastSize)
+                return;
+            previewLastTile = tile;
+            previewLastCol = col;
+            previewLastRow = row;
+            previewLastSize = s;
 
             TileGroup near = null;
             Rectangle expand = Rectangle.Empty;
@@ -8437,9 +8680,9 @@ namespace WinPanel
                 break;
             }
 
-            if (near == null) { ClearGroupPreview(); return; }
+            if (near == null) { ResetGroupPreviewSurface(); return; }
             if (ReferenceEquals(previewGroup, near) && previewRect == expand) return;
-            ClearGroupPreview();
+            ResetGroupPreviewSurface();
             foreach (Control c in panel.Controls)
             {
                 var part = c as GroupPart;
@@ -8475,13 +8718,22 @@ namespace WinPanel
             return true;
         }
 
-        private void ClearGroupPreview()
+        private void ResetGroupPreviewSurface()
         {
             if (previewSurface != null && previewSurface.IsAlive)
                 previewSurface.SetPreview(null);
             previewSurface = null;
             previewGroup = null;
             previewRect = Rectangle.Empty;
+        }
+
+        private void ClearGroupPreview()
+        {
+            ResetGroupPreviewSurface();
+            previewLastTile = null;
+            previewLastCol = -1;
+            previewLastRow = -1;
+            previewLastSize = -1;
         }
 
         private void LayoutPanel_DragEnter(object sender, DragEventArgs e)
@@ -9093,18 +9345,30 @@ namespace WinPanel
                             dropGroup.H = dropRect.Height;
                         }
                         records.Save(recordsPath);
-                        RenderCurrentFolder(panel, tabData);
-                        if (keepSelection != null)
+                        if (targetFolder != null)
                         {
-                            multiSelection.Clear();
-                            multiSelection.AddRange(keepSelection);
-                            foreach (Control c in panel.Controls)
+                            // Item moved into a folder: rebuild so it leaves this view.
+                            RenderCurrentFolder(panel, tabData);
+                            if (keepSelection != null)
                             {
-                                var t = c as TileControl;
-                                if (t == null) continue;
-                                bool sel = keepSelection.Contains(t.Item);
-                                if (t.MultiSelected != sel) { t.MultiSelected = sel; t.Invalidate(); }
+                                multiSelection.Clear();
+                                multiSelection.AddRange(keepSelection);
+                                foreach (Control c in panel.Controls)
+                                {
+                                    var t = c as TileControl;
+                                    if (t == null) continue;
+                                    bool sel = keepSelection.Contains(t.Item);
+                                    if (t.MultiSelected != sel) { t.MultiSelected = sel; t.Invalidate(); }
+                                }
                             }
+                        }
+                        else
+                        {
+                            // Keep all live tile HWNDs and icons intact on plain move/drop.
+                            if (tabData.IsGridLayout) ReflowGridTiles(panel, tabData);
+                            bool hasGroups = tabData.Groups != null && tabData.Groups.Count > 0;
+                            if (dropGroup != null || hasGroups)
+                                panel.Invalidate(true);
                         }
                     }
                     else
@@ -9760,10 +10024,18 @@ namespace WinPanel
         // Moves an element out of the folder that is currently open inside the tab (one level up).
         private void MoveItemOutOfFolder(Panel panel, TabData tabData, ShortcutItem item)
         {
+            if (item == null) return;
+            MoveItemsOutOfFolder(panel, tabData, new[] { item });
+        }
+
+        // Batched move-out: M items trigger 1 save and 1 folder re-render.
+        private void MoveItemsOutOfFolder(Panel panel, TabData tabData, IList<ShortcutItem> items)
+        {
+            if (items == null || items.Count == 0) return;
             var navStack = tabNavigations[tabData];
             if (navStack.Count == 0) return;
             var currentFolder = navStack.Peek();
-            if (currentFolder.Children == null || !currentFolder.Children.Remove(item)) return;
+            if (currentFolder.Children == null) return;
 
             List<ShortcutItem> targetList;
             if (navStack.Count == 1)
@@ -9777,17 +10049,36 @@ namespace WinPanel
                 targetList = parentFolder.Children;
             }
 
-            if (tabData.IsGridLayout)
+            int movedCount = 0;
+            int cols = Math.Max(1, settings.GridColumns);
+            int rows = TotalGridRows;
+            bool[,] occ = tabData.IsGridLayout ? BuildGridOcc(targetList, null, null, cols, rows) : null;
+            for (int i = 0; i < items.Count; i++)
             {
-                int cols = Math.Max(1, settings.GridColumns);
-                PlaceInGrid(targetList, item, currentFolder.GridX + 1, currentFolder.GridY, cols, TotalGridRows);
+                var item = items[i];
+                if (item == null || !currentFolder.Children.Remove(item)) continue;
+                if (tabData.IsGridLayout)
+                {
+                    int s = ClampItemSize(item.Size);
+                    Point cell = FindFreeGridCellFromOcc(occ, s, cols, rows, currentFolder.GridX + 1, currentFolder.GridY);
+                    if (cell.X < 0)
+                        cell = FindFreeGridCell(targetList, item, s, cols, Math.Max(rows, s) * 3, -1, -1);
+                    if (cell.X >= 0)
+                    {
+                        item.GridX = cell.X;
+                        item.GridY = cell.Y;
+                        MarkGridOccExact(occ, cell.X, cell.Y, s, cols, rows);
+                    }
+                }
+                else
+                {
+                    item.X = currentFolder.X + 30 + (movedCount * 12);
+                    item.Y = currentFolder.Y + 30 + (movedCount * 12);
+                }
+                movedCount++;
+                targetList.Add(item);
             }
-            else
-            {
-                item.X = currentFolder.X + 30;
-                item.Y = currentFolder.Y + 30;
-            }
-            targetList.Add(item);
+            if (movedCount == 0) return;
             records.Save(recordsPath);
             RenderCurrentFolder(panel, tabData);
         }
@@ -9940,8 +10231,8 @@ namespace WinPanel
                     m.MenuItems.Add(Loc.S("Move out of folder"), (s2, e2) =>
                     {
                         var up = new List<ShortcutItem>(multiSelection);
-                        foreach (var it in up) MoveItemOutOfFolder(panel, tabData, it);
                         ClearMultiSelection();
+                        MoveItemsOutOfFolder(panel, tabData, up);
                     });
                 }
                 m.MenuItems.Add("-");
@@ -10755,13 +11046,40 @@ namespace WinPanel
             }
         }
 
+        private static SolidBrush cachedBgBrush, cachedTextBrush;
+        private static Color cachedBgColor, cachedTextColor;
+        private static string cachedItemsColorStr;
+        private static Color cachedItemsColorFallback, cachedItemsColorParsed;
+
+        private static SolidBrush GetBrush(ref SolidBrush brush, ref Color cachedColor, Color color)
+        {
+            if (brush == null || cachedColor != color)
+            {
+                if (brush != null) { try { brush.Dispose(); } catch { } }
+                brush = new SolidBrush(color);
+                cachedColor = color;
+            }
+            return brush;
+        }
+
+        private static Color ParseCachedColor(string raw, Color fallback)
+        {
+            if (cachedItemsColorStr != raw || cachedItemsColorFallback != fallback)
+            {
+                cachedItemsColorStr = raw;
+                cachedItemsColorFallback = fallback;
+                try { cachedItemsColorParsed = Settings.ParseColor(raw, fallback); }
+                catch { cachedItemsColorParsed = fallback; }
+            }
+            return cachedItemsColorParsed;
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             try
             {
                 base.OnPaint(e);
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
 
                 var path = RoundPath();
                 try
@@ -10771,15 +11089,11 @@ namespace WinPanel
                     {
                         MainForm.DrawAura(e.Graphics, path, aura);
                         if (hovered)
-                            using (var hoverBrush = new SolidBrush(hoverColor))
-                                e.Graphics.FillPath(hoverBrush, path);
+                            e.Graphics.FillPath(GetBrush(ref cachedBgBrush, ref cachedBgColor, hoverColor), path);
                     }
                     else
                     {
-                        using (var brush = new SolidBrush(hovered ? hoverColor : tileColor))
-                        {
-                            e.Graphics.FillPath(brush, path);
-                        }
+                        e.Graphics.FillPath(GetBrush(ref cachedBgBrush, ref cachedBgColor, hovered ? hoverColor : tileColor), path);
                     }
                 }
                 catch { }
@@ -10820,15 +11134,14 @@ namespace WinPanel
                 Settings cfg = MainForm.CurrentSettings;
                 if (cfg != null)
                 {
-                    try { tColor = Settings.ParseColor(cfg.FontItemsColor, tColor); }
-                    catch { }
+                    tColor = ParseCachedColor(cfg.FontItemsColor, tColor);
                     labelName = cfg.FontItemsName;
                     labelSize = cfg.FontItemsSize;
                 }
                 try
                 {
                     Font font = labelName != null ? GetSharedLabelFont(labelName, labelSize) : FallbackLabelFont;
-                    using (var brush = new SolidBrush(tColor))
+                    var brush = GetBrush(ref cachedTextBrush, ref cachedTextColor, tColor);
                     {
                         Rectangle textRect = new Rectangle(2, this.Height - 18, this.Width - 4, 16);
                         // Same display-only transform as the main tiles.
@@ -10913,11 +11226,36 @@ namespace WinPanel
         private Point headerStart;
         private List<TileControl> dragTiles;
         private List<Point> dragStarts;
-        private static readonly StringFormat Sf = new StringFormat(StringFormatFlags.NoWrap)
+        private static readonly StringFormat SfNear = new StringFormat(StringFormatFlags.NoWrap)
         {
+            Alignment = StringAlignment.Near,
             LineAlignment = StringAlignment.Center,
             Trimming = StringTrimming.EllipsisCharacter
         };
+        private static readonly StringFormat SfCenter = new StringFormat(StringFormatFlags.NoWrap)
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center,
+            Trimming = StringTrimming.EllipsisCharacter
+        };
+        private static readonly StringFormat SfFar = new StringFormat(StringFormatFlags.NoWrap)
+        {
+            Alignment = StringAlignment.Far,
+            LineAlignment = StringAlignment.Center,
+            Trimming = StringTrimming.EllipsisCharacter
+        };
+        private static readonly float[] GridDashPattern = new float[] { 4, 8 };
+        private static Pen cachedGridPen;
+        private static Color cachedGridColor;
+        private static SolidBrush cachedHeaderBgBrush;
+        private static Color cachedHeaderBgColor;
+        private static SolidBrush cachedCaptionBrush;
+        private static Color cachedCaptionColor;
+        private static Pen cachedTogglePen;
+        private static Color cachedToggleColor;
+        private static Pen cachedFramePen;
+        private static Color cachedFrameColor;
+        private static readonly Dictionary<string, Font> GroupFontCache = new Dictionary<string, Font>(StringComparer.Ordinal);
         // Static and never disposed: the header caption must not paint with a
         // font that anything destroys (a disposed font made every next repaint
         // throw "Parameter is not valid").
@@ -11037,9 +11375,14 @@ namespace WinPanel
                     Color gridColor = lightSurface
                         ? Color.FromArgb(cfg.GridTransparency, 0, 0, 0)
                         : Color.FromArgb(cfg.GridTransparency, 255, 255, 255);
-                    using (Pen gridPen = new Pen(gridColor))
+                    if (cachedGridPen == null || cachedGridColor != gridColor)
                     {
-                        gridPen.DashPattern = new float[] { 4, 8 };
+                        if (cachedGridPen != null) { try { cachedGridPen.Dispose(); } catch { } }
+                        cachedGridPen = new Pen(gridColor) { DashPattern = GridDashPattern };
+                        cachedGridColor = gridColor;
+                    }
+                    Pen gridPen = cachedGridPen;
+                    {
                         const int BorderInset = 8;
                         for (int i = 0; i <= cols; i++)
                         {
@@ -11063,53 +11406,72 @@ namespace WinPanel
             {
                 if (Revealed)
                 {
-                    using (var b = new SolidBrush(Color.FromArgb(strong ? 26 : 14, MainTextColor)))
-                        g.FillRectangle(b, 0, 0, part.Width, part.Height);
+                    Color hbc = Color.FromArgb(strong ? 26 : 14, MainTextColor);
+                    if (cachedHeaderBgBrush == null || cachedHeaderBgColor != hbc)
+                    {
+                        if (cachedHeaderBgBrush != null) { try { cachedHeaderBgBrush.Dispose(); } catch { } }
+                        cachedHeaderBgBrush = new SolidBrush(hbc);
+                        cachedHeaderBgColor = hbc;
+                    }
+                    g.FillRectangle(cachedHeaderBgBrush, 0, 0, part.Width, part.Height);
                 }
                 string caption = HasName ? Group.Name : (Editing && Revealed ? Loc.S("Name the group", "Назвать группу") : null);
                 if (caption != null)
                 {
                     bool ghost = !HasName;
                     Font drawFont = ResolveGroupFont(ghost);
-                    try
+                    Color txtCol = MainTextColor;
+                    if (!ghost && Group != null && !string.IsNullOrEmpty(Group.FontColor))
+                        txtCol = Settings.ParseColor(Group.FontColor, MainTextColor);
+                    else if (!ghost && MainForm.CurrentSettings != null && !string.IsNullOrEmpty(MainForm.CurrentSettings.FontGroupsColor))
+                        txtCol = Settings.ParseColor(MainForm.CurrentSettings.FontGroupsColor, MainTextColor);
+                    Color cc = ghost ? Color.FromArgb(110, txtCol) : (Editing ? Color.FromArgb(170, txtCol) : txtCol);
+                    if (cachedCaptionBrush == null || cachedCaptionColor != cc)
                     {
-                        Color txtCol = MainTextColor;
-                        if (!ghost && Group != null && !string.IsNullOrEmpty(Group.FontColor))
-                            txtCol = Settings.ParseColor(Group.FontColor, MainTextColor);
-                        else if (!ghost && MainForm.CurrentSettings != null && !string.IsNullOrEmpty(MainForm.CurrentSettings.FontGroupsColor))
-                            txtCol = Settings.ParseColor(MainForm.CurrentSettings.FontGroupsColor, MainTextColor);
-                        using (var sf = new StringFormat(Sf) { Alignment = ResolveGroupAlign() })
-                        using (var b = new SolidBrush(ghost ? Color.FromArgb(110, txtCol) : (Editing ? Color.FromArgb(170, txtCol) : txtCol)))
-                            g.DrawString(caption, drawFont, b, new Rectangle(8, 1, Math.Max(20, part.Width - 32), Math.Max(4, part.Height - 2)), sf);
+                        if (cachedCaptionBrush != null) { try { cachedCaptionBrush.Dispose(); } catch { } }
+                        cachedCaptionBrush = new SolidBrush(cc);
+                        cachedCaptionColor = cc;
                     }
-                    finally { if (drawFont != null && drawFont != HeaderFont) drawFont.Dispose(); }
+                    StringAlignment align = ResolveGroupAlign();
+                    StringFormat sf = align == StringAlignment.Center ? SfCenter : (align == StringAlignment.Far ? SfFar : SfNear);
+                    g.DrawString(caption, drawFont, cachedCaptionBrush, new Rectangle(8, 1, Math.Max(20, part.Width - 32), Math.Max(4, part.Height - 2)), sf);
                 }
-                // caption handled above
-                // caption handled above
-                // caption handled above
-                // caption handled above
                 if (Revealed)
                 {
                     // The size toggle on the right of the header line...
                     int bx = part.Width - 17, by = part.Height / 2;
-                    using (var p = new Pen(Color.FromArgb(170, MainTextColor), 1.4f))
+                    Color tc = Color.FromArgb(170, MainTextColor);
+                    if (cachedTogglePen == null || cachedToggleColor != tc)
                     {
-                        g.DrawLine(p, bx - 7, by - 3, bx + 7, by - 3);
-                        g.DrawLine(p, bx - 7, by, bx + 7, by);
-                        g.DrawLine(p, bx - 7, by + 3, bx + 7, by + 3);
+                        if (cachedTogglePen != null) { try { cachedTogglePen.Dispose(); } catch { } }
+                        cachedTogglePen = new Pen(tc, 1.4f);
+                        cachedToggleColor = tc;
                     }
+                    g.DrawLine(cachedTogglePen, bx - 7, by - 3, bx + 7, by - 3);
+                    g.DrawLine(cachedTogglePen, bx - 7, by, bx + 7, by);
+                    g.DrawLine(cachedTogglePen, bx - 7, by + 3, bx + 7, by + 3);
                     // ...and the body's top frame edge along the strip's bottom.
-                    using (var p = new Pen(Color.FromArgb(strong ? 170 : 70, MainTextColor), 2f))
-                        g.DrawLine(p, 0, part.Height - 1, part.Width - 1, part.Height - 1);
+                    Color fc = Color.FromArgb(strong ? 170 : 70, MainTextColor);
+                    if (cachedFramePen == null || cachedFrameColor != fc)
+                    {
+                        if (cachedFramePen != null) { try { cachedFramePen.Dispose(); } catch { } }
+                        cachedFramePen = new Pen(fc, 2f);
+                        cachedFrameColor = fc;
+                    }
+                    g.DrawLine(cachedFramePen, 0, part.Height - 1, part.Width - 1, part.Height - 1);
                 }
             }
             else if (Revealed)
             {
-                using (var p = new Pen(Color.FromArgb(strong ? 170 : 70, MainTextColor), 2f))
+                Color fc = Color.FromArgb(strong ? 170 : 70, MainTextColor);
+                if (cachedFramePen == null || cachedFrameColor != fc)
                 {
-                    if (part.Kind == 1) g.DrawLine(p, 0, 1, part.Width, 1);
-                    else g.DrawLine(p, 1, 0, 1, part.Height);
+                    if (cachedFramePen != null) { try { cachedFramePen.Dispose(); } catch { } }
+                    cachedFramePen = new Pen(fc, 2f);
+                    cachedFrameColor = fc;
                 }
+                if (part.Kind == 1) g.DrawLine(cachedFramePen, 0, 1, part.Width, 1);
+                else g.DrawLine(cachedFramePen, 1, 0, 1, part.Height);
             }
         }
 
@@ -11221,8 +11583,8 @@ namespace WinPanel
 
         private int ResolveGroupFontHeight()
         {
-            using (var f = ResolveGroupFont(false))
-                return f != null ? f.Height : 16;
+            var f = ResolveGroupFont(false);
+            return f != null ? f.Height : 16;
         }
 
         private Font ResolveGroupFont(bool ghost)
@@ -11247,8 +11609,15 @@ namespace WinPanel
                 else if (cfg.FontGroupsStyle == 3) fs = System.Drawing.FontStyle.Bold | System.Drawing.FontStyle.Italic;
             }
             if (ghost) fs |= System.Drawing.FontStyle.Italic;
-            try { return Settings.MakeFont(name, size, fs); }
-            catch { return new Font(HeaderFont, fs); }
+            string key = name + "|" + size + "|" + ((int)fs);
+            Font cached;
+            if (GroupFontCache.TryGetValue(key, out cached) && cached != null) return cached;
+            if (GroupFontCache.Count >= 64) return HeaderFont;
+            Font created;
+            try { created = Settings.MakeFont(name, size, fs); }
+            catch { created = HeaderFont; }
+            if (created != null) GroupFontCache[key] = created;
+            return created != null ? created : HeaderFont;
         }
 
         private StringAlignment ResolveGroupAlign()
@@ -11659,11 +12028,30 @@ namespace WinPanel
             return null;
         }
 
+        private static readonly SolidBrush FolderDefaultBrush = new SolidBrush(Color.FromArgb(50, 128, 128, 128));
+        private static readonly SolidBrush FolderHoverBrush = new SolidBrush(Color.FromArgb(30, 255, 255, 255));
+        private static readonly SolidBrush TileHoverBrushLight = new SolidBrush(Color.FromArgb(35, 0, 0, 0));
+        private static readonly SolidBrush TileHoverBrushDark = new SolidBrush(Color.FromArgb(45, 255, 255, 255));
+        private static readonly Pen MultiSelectPen = new Pen(Color.FromArgb(235, 60, 40), 2f);
+        private static readonly SolidBrush MultiSelectBrush = new SolidBrush(Color.FromArgb(235, 60, 40));
+        private static SolidBrush cachedParentBgBrush;
+        private static Color cachedParentBgColor;
+        private static SolidBrush cachedLabelBrush;
+        private static Color cachedLabelColor;
+        private static string cachedTileItemsColorStr;
+        private static Color cachedTileItemsColorFallback, cachedTileItemsColorParsed;
+        private readonly PointF[] checkPts = new PointF[3];
+
         protected override void OnPaintBackground(PaintEventArgs e)
         {
             Color baseBg = this.Parent != null ? this.Parent.BackColor : this.BackColor;
-            using (var bgb = new SolidBrush(baseBg))
-                e.Graphics.FillRectangle(bgb, this.ClientRectangle);
+            if (cachedParentBgBrush == null || cachedParentBgColor != baseBg)
+            {
+                if (cachedParentBgBrush != null) { try { cachedParentBgBrush.Dispose(); } catch { } }
+                cachedParentBgBrush = new SolidBrush(baseBg);
+                cachedParentBgColor = baseBg;
+            }
+            e.Graphics.FillRectangle(cachedParentBgBrush, this.ClientRectangle);
             try
             {
                 var grp = FindContainingGroup();
@@ -11734,7 +12122,6 @@ namespace WinPanel
             {
                 base.OnPaint(e);
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
 
                 var path = RoundPath();
                 TileGroup activeGrp = FindContainingGroup();
@@ -11751,26 +12138,16 @@ namespace WinPanel
                             // The folder's own aura replaces the neutral gray fill.
                             MainForm.DrawAura(e.Graphics, path, aura);
                         }
-                        else
+                        else if (!groupCoversTile)
                         {
-                        if (!groupCoversTile)
-                        {
-                            using (var brush = new SolidBrush(Color.FromArgb(50, 128, 128, 128)))
-                            {
-                                e.Graphics.FillPath(brush, path);
-                            }
-                        }
+                            e.Graphics.FillPath(FolderDefaultBrush, path);
                         }
                     }
                     catch { }
 
                     if (IsHovered)
                     {
-                        try
-                        {
-                            using (var hoverBrush = new SolidBrush(Color.FromArgb(30, 255, 255, 255)))
-                                e.Graphics.FillPath(hoverBrush, path);
-                        }
+                        try { e.Graphics.FillPath(FolderHoverBrush, path); }
                         catch { }
                     }
 
@@ -11823,10 +12200,7 @@ namespace WinPanel
                         try
                         {
                             bool lightParent = this.Parent != null && this.Parent.BackColor.GetBrightness() > 0.5f;
-                            using (var hoverBrush = new SolidBrush(lightParent ? Color.FromArgb(35, 0, 0, 0) : Color.FromArgb(45, 255, 255, 255)))
-                            {
-                                e.Graphics.FillPath(hoverBrush, path);
-                            }
+                            e.Graphics.FillPath(lightParent ? TileHoverBrushLight : TileHoverBrushDark, path);
                         }
                         catch { }
                     }
@@ -11867,8 +12241,14 @@ namespace WinPanel
                 Settings cfg = MainForm.CurrentSettings;
                 if (cfg != null)
                 {
-                    try { tColor = Settings.ParseColor(cfg.FontItemsColor, tColor); }
-                    catch { }
+                    if (cachedTileItemsColorStr != cfg.FontItemsColor || cachedTileItemsColorFallback != tColor)
+                    {
+                        cachedTileItemsColorStr = cfg.FontItemsColor;
+                        cachedTileItemsColorFallback = tColor;
+                        try { cachedTileItemsColorParsed = Settings.ParseColor(cfg.FontItemsColor, tColor); }
+                        catch { cachedTileItemsColorParsed = tColor; }
+                    }
+                    tColor = cachedTileItemsColorParsed;
                     labelName = cfg.FontItemsName;
                     labelSize = cfg.FontItemsSize;
                 }
@@ -11878,7 +12258,13 @@ namespace WinPanel
                     try
                     {
                         Font font = labelName != null ? GetSharedLabelFont(labelName, labelSize) : FallbackLabelFont;
-                        using (var brush = new SolidBrush(tColor))
+                        if (cachedLabelBrush == null || cachedLabelColor != tColor)
+                        {
+                            if (cachedLabelBrush != null) { try { cachedLabelBrush.Dispose(); } catch { } }
+                            cachedLabelBrush = new SolidBrush(tColor);
+                            cachedLabelColor = tColor;
+                        }
+                        var brush = cachedLabelBrush;
                         {
                             Rectangle textRect = new Rectangle(2, this.Height - labelSpace - 1, this.Width - 4, labelSpace);
                             // Display-only name transform (settings checkboxes):
@@ -11935,24 +12321,20 @@ namespace WinPanel
                 {
                     try
                     {
-                        using (var pen = new Pen(Color.FromArgb(235, 60, 40), 2f))
-                            e.Graphics.DrawPath(pen, path);
+                        e.Graphics.DrawPath(MultiSelectPen, path);
                         int d = Math.Max(12, Math.Min(20, Math.Min(this.Width, this.Height) / 4));
                         int bx = this.Width - d - 3;
                         int by = 3;
-                        using (var brush = new SolidBrush(Color.FromArgb(235, 60, 40)))
-                            e.Graphics.FillEllipse(brush, bx, by, d, d);
+                        e.Graphics.FillEllipse(MultiSelectBrush, bx, by, d, d);
                         float k = d / 20f;
                         using (var checkPen = new Pen(Color.White, Math.Max(2f, 3.4f * k)))
                         {
                             checkPen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
                             checkPen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
-                            e.Graphics.DrawLines(checkPen, new[]
-                            {
-                                new PointF(bx + 5f * k, by + 10.5f * k),
-                                new PointF(bx + 9f * k, by + 14.5f * k),
-                                new PointF(bx + 15f * k, by + 6.5f * k)
-                            });
+                            checkPts[0] = new PointF(bx + 5f * k, by + 10.5f * k);
+                            checkPts[1] = new PointF(bx + 9f * k, by + 14.5f * k);
+                            checkPts[2] = new PointF(bx + 15f * k, by + 6.5f * k);
+                            e.Graphics.DrawLines(checkPen, checkPts);
                         }
                     }
                     catch { }
@@ -13867,9 +14249,28 @@ namespace WinPanel
         // words as fit (a first word wider than the tile is character-filled),
         // line 2 gets the rest. Returns null when s already fits one line or
         // nothing sensible can be split off.
+        private static readonly Dictionary<string, string[]> WrapTwoCache = new Dictionary<string, string[]>();
+
         public static string[] WrapTwo(string s, Graphics g, Font f, int maxWidth)
         {
             if (string.IsNullOrEmpty(s) || maxWidth <= 0) return null;
+            string key = s + "|" + f.Name + "|" + f.Size.ToString("0.#") + "|" + ((int)f.Style) + "|" + maxWidth.ToString();
+            string[] hit;
+            lock (WrapTwoCache)
+            {
+                if (WrapTwoCache.TryGetValue(key, out hit)) return hit;
+            }
+            string[] result = WrapTwoCore(s, g, f, maxWidth);
+            lock (WrapTwoCache)
+            {
+                if (WrapTwoCache.Count > 1024) WrapTwoCache.Clear();
+                WrapTwoCache[key] = result;
+            }
+            return result;
+        }
+
+        private static string[] WrapTwoCore(string s, Graphics g, Font f, int maxWidth)
+        {
             try
             {
                 if (g.MeasureString(s, f, int.MaxValue, AbbrevFormat).Width <= maxWidth) return null;
@@ -14078,6 +14479,12 @@ namespace WinPanel
         // DIFFERENCE of two measurements of strings sharing a prefix, so every
         // width below is measured as "x"+text minus "x" — real glyph advances,
         // and the bar hugs the letters with no extra padding.
+        private static SolidBrush cachedHlBrush;
+        private static Color cachedHlColor;
+        private static string cachedHlFontKey;
+        private static int cachedHlWX;
+        private static int cachedHlBarH;
+
         public static void DrawHighlighted(Graphics g, string display, int start, int len,
             Font normal, Point pos, Color normalColor, Color highlightColor, bool lightTheme)
         {
@@ -14090,17 +14497,30 @@ namespace WinPanel
             string before = display.Substring(0, start);
             string mid = display.Substring(start, len);
             string after = display.Substring(start + len);
-            int wX = TextRenderer.MeasureText("x", normal, Size.Empty, flags).Width;
+            string fKey = normal.Name + "|" + normal.Size.ToString("0.#") + "|" + ((int)normal.Style);
+            if (!string.Equals(cachedHlFontKey, fKey, StringComparison.Ordinal))
+            {
+                Size xSz = TextRenderer.MeasureText("x", normal, Size.Empty, flags);
+                cachedHlWX = xSz.Width;
+                cachedHlBarH = xSz.Height;
+                cachedHlFontKey = fKey;
+            }
+            int wX = cachedHlWX;
             int wHead = TextRenderer.MeasureText("x" + before, normal, Size.Empty, flags).Width;
             int wHeadMid = TextRenderer.MeasureText("x" + before + mid, normal, Size.Empty, flags).Width;
             int beforeAdv = wHead - wX;
             int midAdv = wHeadMid - wHead;
-            int barH = TextRenderer.MeasureText("x", normal, Size.Empty, flags).Height;
+            int barH = cachedHlBarH;
             TextRenderer.DrawText(g, before, normal, pos, normalColor, flags);
             int x = pos.X + beforeAdv;
             Color barColor = lightTheme ? Color.FromArgb(45, highlightColor) : Color.FromArgb(55, highlightColor);
-            using (var brush = new SolidBrush(barColor))
-                g.FillRectangle(brush, x, pos.Y, midAdv, barH);
+            if (cachedHlBrush == null || cachedHlColor != barColor)
+            {
+                if (cachedHlBrush != null) { try { cachedHlBrush.Dispose(); } catch { } }
+                cachedHlBrush = new SolidBrush(barColor);
+                cachedHlColor = barColor;
+            }
+            g.FillRectangle(cachedHlBrush, x, pos.Y, midAdv, barH);
             TextRenderer.DrawText(g, mid, normal, new Point(x, pos.Y), highlightColor, flags);
             TextRenderer.DrawText(g, after, normal, new Point(x + midAdv, pos.Y), normalColor, flags);
         }
@@ -14165,6 +14585,24 @@ namespace WinPanel
             {
                 return;
             }
+            // Multicore JIT profile (.NET 4.5+ via reflection; safe on .NET 4.0).
+            try
+            {
+                var po = Type.GetType("System.Runtime.ProfileOptimization");
+                if (po != null)
+                {
+                    string profDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "iconcache");
+                    Directory.CreateDirectory(profDir);
+                    var setRoot = po.GetMethod("SetProfileRoot", new[] { typeof(string) });
+                    var startProf = po.GetMethod("StartProfile", new[] { typeof(string) });
+                    if (setRoot != null && startProf != null)
+                    {
+                        setRoot.Invoke(null, new object[] { profDir });
+                        startProf.Invoke(null, new object[] { "startup.profile" });
+                    }
+                }
+            }
+            catch { }
             // A moved folder: fix stored <exe>\ico paths that point to the old
             // location (must happen before anything reads records/filetypes).
             FolderMigration.RebaseIfNeeded();

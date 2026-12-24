@@ -36,21 +36,31 @@ namespace WinPanel
             get { return string.Equals(Lang, "en", StringComparison.OrdinalIgnoreCase); }
         }
 
+        private static volatile string cachedTableLang;
+        private static volatile Dictionary<string, string> cachedTable;
+
         private static Dictionary<string, string> Table()
         {
-            switch (Lang)
+            string cur = Lang;
+            if (string.Equals(cachedTableLang, cur, StringComparison.Ordinal))
+                return cachedTable;
+            Dictionary<string, string> t;
+            switch (cur)
             {
-                case "ru": return Ru;
-                case "es": return LangEs.Table;
-                case "pt": return LangPt.Table;
-                case "de": return LangDe.Table;
-                case "fr": return LangFr.Table;
-                case "it": return LangIt.Table;
-                case "pl": return LangPl.Table;
-                case "zh": return LangZh.Table;
-                case "ja": return LangJa.Table;
-                default: return null;
+                case "ru": t = Ru; break;
+                case "es": t = LangEs.Table; break;
+                case "pt": t = LangPt.Table; break;
+                case "de": t = LangDe.Table; break;
+                case "fr": t = LangFr.Table; break;
+                case "it": t = LangIt.Table; break;
+                case "pl": t = LangPl.Table; break;
+                case "zh": t = LangZh.Table; break;
+                case "ja": t = LangJa.Table; break;
+                default: t = null; break;
             }
+            cachedTable = t;
+            cachedTableLang = cur;
+            return t;
         }
 
         // Native names for the settings combo and the welcome window tooltips
@@ -91,7 +101,7 @@ namespace WinPanel
             return en;
         }
 
-        public static readonly Dictionary<string, string> Ru = new Dictionary<string, string>(StringComparer.Ordinal)
+        public static readonly Dictionary<string, string> Ru = new Dictionary<string, string>(160, StringComparer.Ordinal)
         {
             // Shared
             { "Save", "Сохранить" },

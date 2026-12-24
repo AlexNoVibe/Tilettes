@@ -6,7 +6,7 @@ namespace WinPanel
     // German UI table for Loc: keys are the exact English source strings.
     public static class LangDe
     {
-        public static readonly Dictionary<string, string> Table = new Dictionary<string, string>(StringComparer.Ordinal)
+        public static readonly Dictionary<string, string> Table = new Dictionary<string, string>(400, StringComparer.Ordinal)
         {
             { "Shut down", "Herunterfahren" },
             { "Restart", "Neu starten" },

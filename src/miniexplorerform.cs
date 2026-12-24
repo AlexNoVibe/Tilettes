@@ -101,6 +101,8 @@ namespace WinPanel
         private class DirEntry { public string Name; public string FullPath; public bool IsDir; public long Size; }
         private readonly List<DirEntry> entries = new List<DirEntry>();
         private readonly Dictionary<string, Bitmap> iconCache = new Dictionary<string, Bitmap>();
+        private readonly Queue<string> iconCacheOrder = new Queue<string>();
+        private const int IconCacheCap = 512;
         // Keys whose (network) icon extraction is in flight - no duplicate workers.
         private readonly HashSet<string> pendingIcons = new HashSet<string>();
         private int hoverFile = -1, hoverBm = -1;
@@ -515,6 +517,7 @@ namespace WinPanel
                     try { if (b != null) b.Dispose(); } catch { }
                 }
                 iconCache.Clear();
+                iconCacheOrder.Clear();
             };
             this.FormClosing += (s, e) => { SaveWindowState(); };
             Loc.Walk(this);
@@ -1928,8 +1931,25 @@ namespace WinPanel
                         try
                         {
                             Bitmap old;
-                            if (iconCache.TryGetValue(key, out old) && old != null) old.Dispose();
+                            if (iconCache.TryGetValue(key, out old))
+                            {
+                                if (old != null) old.Dispose();
+                            }
+                            else
+                            {
+                                iconCacheOrder.Enqueue(key);
+                            }
                             iconCache[key] = b16;
+                            while (iconCache.Count > IconCacheCap && iconCacheOrder.Count > 0)
+                            {
+                                string staleKey = iconCacheOrder.Dequeue();
+                                Bitmap stale;
+                                if (iconCache.TryGetValue(staleKey, out stale))
+                                {
+                                    iconCache.Remove(staleKey);
+                                    if (stale != null) { try { stale.Dispose(); } catch { } }
+                                }
+                            }
                             fileList.Invalidate();
                         }
                         catch { if (b16 != null) try { b16.Dispose(); } catch { } }

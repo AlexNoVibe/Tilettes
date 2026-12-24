@@ -126,16 +126,47 @@ namespace WinPanel
             }
         }
 
+        private static object ComGet(object target, string name)
+        {
+            return target.GetType().InvokeMember(name, System.Reflection.BindingFlags.GetProperty, null, target, null);
+        }
+
+        private static object ComGetIndexed(object target, string name, int index)
+        {
+            return target.GetType().InvokeMember(name, System.Reflection.BindingFlags.GetProperty, null, target, new object[] { index });
+        }
+
+        private static void ComSet(object target, string name, object value)
+        {
+            target.GetType().InvokeMember(name, System.Reflection.BindingFlags.SetProperty, null, target, new object[] { value });
+        }
+
+        private static object ComCall(object target, string name, params object[] args)
+        {
+            return target.GetType().InvokeMember(name, System.Reflection.BindingFlags.InvokeMethod, null, target, args);
+        }
+
+        private static void ReleaseCom(ref object com)
+        {
+            if (com != null)
+            {
+                try { Marshal.ReleaseComObject(com); } catch { }
+                com = null;
+            }
+        }
+
         private static bool ApplyScheduledTask(bool enabled, bool minimized, bool highest)
         {
             Type serviceType = Type.GetTypeFromProgID("Schedule.Service");
             if (serviceType == null) return false;
 
-            dynamic service = Activator.CreateInstance(serviceType);
+            object service = Activator.CreateInstance(serviceType);
+            object folder = null, td = null, regInfo = null, principal = null, settings = null;
+            object triggers = null, trigger = null, actions = null, action = null;
             try
             {
-                service.Connect();
-                dynamic folder = service.GetFolder("\\");
+                ComCall(service, "Connect");
+                folder = ComCall(service, "GetFolder", "\\");
 
                 DeleteTaskIfExists(folder, LegacyValueName);
                 if (!enabled)
@@ -152,36 +183,41 @@ namespace WinPanel
                 if (IsTaskUpToDate(folder, ValueName, exe, args, workDir, userId, highest))
                     return true;
 
-                dynamic td = service.NewTask(0);
-                td.RegistrationInfo.Description = "Tilettes immediate autostart";
+                td = ComCall(service, "NewTask", 0);
+                regInfo = ComGet(td, "RegistrationInfo");
+                ComSet(regInfo, "Description", "Tilettes immediate autostart");
 
+                principal = ComGet(td, "Principal");
                 if (!string.IsNullOrEmpty(userId))
-                    td.Principal.UserId = userId;
-                td.Principal.LogonType = TaskLogonInteractiveToken;
-                td.Principal.RunLevel = highest ? TaskRunLevelHighest : TaskRunLevelLua;
+                    ComSet(principal, "UserId", userId);
+                ComSet(principal, "LogonType", TaskLogonInteractiveToken);
+                ComSet(principal, "RunLevel", highest ? TaskRunLevelHighest : TaskRunLevelLua);
 
-                td.Settings.Enabled = true;
-                td.Settings.DisallowStartIfOnBatteries = false;
-                td.Settings.StopIfGoingOnBatteries = false;
-                td.Settings.ExecutionTimeLimit = "PT0S";
-                td.Settings.StartWhenAvailable = true;
-                td.Settings.AllowDemandStart = true;
-                td.Settings.MultipleInstances = TaskInstancesIgnoreNew;
-                td.Settings.Hidden = false;
-                td.Settings.Priority = TaskPriorityAboveNormal;
+                settings = ComGet(td, "Settings");
+                ComSet(settings, "Enabled", true);
+                ComSet(settings, "DisallowStartIfOnBatteries", false);
+                ComSet(settings, "StopIfGoingOnBatteries", false);
+                ComSet(settings, "ExecutionTimeLimit", "PT0S");
+                ComSet(settings, "StartWhenAvailable", true);
+                ComSet(settings, "AllowDemandStart", true);
+                ComSet(settings, "MultipleInstances", TaskInstancesIgnoreNew);
+                ComSet(settings, "Hidden", false);
+                ComSet(settings, "Priority", TaskPriorityAboveNormal);
 
-                dynamic trigger = td.Triggers.Create(TaskTriggerLogon);
-                trigger.Enabled = true;
-                trigger.Delay = "PT0S";
+                triggers = ComGet(td, "Triggers");
+                trigger = ComCall(triggers, "Create", TaskTriggerLogon);
+                ComSet(trigger, "Enabled", true);
+                ComSet(trigger, "Delay", "PT0S");
                 if (!string.IsNullOrEmpty(userId))
-                    trigger.UserId = userId;
+                    ComSet(trigger, "UserId", userId);
 
-                dynamic action = td.Actions.Create(TaskActionExec);
-                action.Path = exe;
-                action.Arguments = args;
-                action.WorkingDirectory = workDir;
+                actions = ComGet(td, "Actions");
+                action = ComCall(actions, "Create", TaskActionExec);
+                ComSet(action, "Path", exe);
+                ComSet(action, "Arguments", args);
+                ComSet(action, "WorkingDirectory", workDir);
 
-                folder.RegisterTaskDefinition(
+                object regTask = ComCall(folder, "RegisterTaskDefinition",
                     ValueName,
                     td,
                     TaskCreateOrUpdate,
@@ -189,58 +225,78 @@ namespace WinPanel
                     null,
                     TaskLogonInteractiveToken,
                     null);
+                ReleaseCom(ref regTask);
                 AppLog.Write("AutoStart: TaskScheduler task registered (priority=" + TaskPriorityAboveNormal + ")");
                 return true;
             }
             finally
             {
+                ReleaseCom(ref action);
+                ReleaseCom(ref actions);
+                ReleaseCom(ref trigger);
+                ReleaseCom(ref triggers);
+                ReleaseCom(ref settings);
+                ReleaseCom(ref principal);
+                ReleaseCom(ref regInfo);
+                ReleaseCom(ref td);
+                ReleaseCom(ref folder);
                 try { Marshal.FinalReleaseComObject(service); } catch { }
             }
         }
 
-        private static bool IsTaskUpToDate(dynamic folder, string taskName, string exe, string args, string workDir, string userId, bool requireHighest)
+        private static bool IsTaskUpToDate(object folder, string taskName, string exe, string args, string workDir, string userId, bool requireHighest)
         {
+            object task = null, def = null, principal = null, triggers = null, actions = null;
+            object trigger = null, settings = null, action = null, a0 = null;
             try
             {
-                dynamic task = folder.GetTask(taskName);
-                if (task == null || !(bool)task.Enabled) return false;
+                task = ComCall(folder, "GetTask", taskName);
+                if (task == null || !Convert.ToBoolean(ComGet(task, "Enabled"))) return false;
 
-                dynamic def = task.Definition;
-                int runLevel = (int)def.Principal.RunLevel;
+                def = ComGet(task, "Definition");
+                principal = ComGet(def, "Principal");
+                int runLevel = Convert.ToInt32(ComGet(principal, "RunLevel"));
                 if (requireHighest && runLevel != TaskRunLevelHighest) return false;
+
+                triggers = ComGet(def, "Triggers");
+                actions = ComGet(def, "Actions");
+                int trigCount = Convert.ToInt32(ComGet(triggers, "Count"));
+                int actCount = Convert.ToInt32(ComGet(actions, "Count"));
                 if (!requireHighest && runLevel == TaskRunLevelHighest)
                 {
-                    // Preserve an already-installed elevated task unless path/args/priority changed;
+                    // Preserve an already-installed elevated task unless path/args changed;
                     // a non-elevated process cannot overwrite a Highest task anyway.
-                    if ((int)def.Triggers.Count == 1 && (int)def.Actions.Count == 1)
+                    if (trigCount == 1 && actCount == 1)
                     {
-                        dynamic a0 = def.Actions[1];
-                        if (string.Equals((string)(a0.Path ?? ""), exe, StringComparison.OrdinalIgnoreCase) &&
-                            string.Equals((string)(a0.Arguments ?? ""), args, StringComparison.Ordinal))
+                        a0 = ComGetIndexed(actions, "Item", 1);
+                        string p0 = Convert.ToString(ComGet(a0, "Path")) ?? "";
+                        string arg0 = Convert.ToString(ComGet(a0, "Arguments")) ?? "";
+                        if (string.Equals(p0, exe, StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(arg0, args, StringComparison.Ordinal))
                             return true;
                     }
                 }
-                if ((int)def.Triggers.Count != 1 || (int)def.Actions.Count != 1) return false;
+                if (trigCount != 1 || actCount != 1) return false;
 
-                dynamic trigger = def.Triggers[1];
-                if ((int)trigger.Type != TaskTriggerLogon || !(bool)trigger.Enabled) return false;
-                string delay = (string)trigger.Delay;
+                trigger = ComGetIndexed(triggers, "Item", 1);
+                if (Convert.ToInt32(ComGet(trigger, "Type")) != TaskTriggerLogon || !Convert.ToBoolean(ComGet(trigger, "Enabled"))) return false;
+                string delay = Convert.ToString(ComGet(trigger, "Delay"));
                 if (!string.IsNullOrEmpty(delay) && !string.Equals(delay, "PT0S", StringComparison.OrdinalIgnoreCase)) return false;
-                string trigUser = (string)(trigger.UserId ?? "");
+                string trigUser = Convert.ToString(ComGet(trigger, "UserId")) ?? "";
                 if (!string.IsNullOrEmpty(userId) && !string.Equals(trigUser, userId, StringComparison.OrdinalIgnoreCase))
                     return false;
 
-                dynamic settings = def.Settings;
-                if ((bool)settings.DisallowStartIfOnBatteries || (bool)settings.StopIfGoingOnBatteries) return false;
-                if ((int)settings.Priority != TaskPriorityAboveNormal) return false;
-                if (!string.Equals((string)(settings.ExecutionTimeLimit ?? ""), "PT0S", StringComparison.OrdinalIgnoreCase))
+                settings = ComGet(def, "Settings");
+                if (Convert.ToBoolean(ComGet(settings, "DisallowStartIfOnBatteries")) || Convert.ToBoolean(ComGet(settings, "StopIfGoingOnBatteries"))) return false;
+                if (Convert.ToInt32(ComGet(settings, "Priority")) != TaskPriorityAboveNormal) return false;
+                if (!string.Equals(Convert.ToString(ComGet(settings, "ExecutionTimeLimit")) ?? "", "PT0S", StringComparison.OrdinalIgnoreCase))
                     return false;
 
-                dynamic action = def.Actions[1];
-                if ((int)action.Type != TaskActionExec) return false;
-                if (!string.Equals((string)(action.Path ?? ""), exe, StringComparison.OrdinalIgnoreCase)) return false;
-                if (!string.Equals((string)(action.Arguments ?? ""), args, StringComparison.Ordinal)) return false;
-                if (!string.Equals((string)(action.WorkingDirectory ?? ""), workDir, StringComparison.OrdinalIgnoreCase)) return false;
+                action = ComGetIndexed(actions, "Item", 1);
+                if (Convert.ToInt32(ComGet(action, "Type")) != TaskActionExec) return false;
+                if (!string.Equals(Convert.ToString(ComGet(action, "Path")) ?? "", exe, StringComparison.OrdinalIgnoreCase)) return false;
+                if (!string.Equals(Convert.ToString(ComGet(action, "Arguments")) ?? "", args, StringComparison.Ordinal)) return false;
+                if (!string.Equals(Convert.ToString(ComGet(action, "WorkingDirectory")) ?? "", workDir, StringComparison.OrdinalIgnoreCase)) return false;
 
                 return true;
             }
@@ -248,11 +304,23 @@ namespace WinPanel
             {
                 return false;
             }
+            finally
+            {
+                ReleaseCom(ref a0);
+                ReleaseCom(ref action);
+                ReleaseCom(ref settings);
+                ReleaseCom(ref trigger);
+                ReleaseCom(ref actions);
+                ReleaseCom(ref triggers);
+                ReleaseCom(ref principal);
+                ReleaseCom(ref def);
+                ReleaseCom(ref task);
+            }
         }
 
-        private static void DeleteTaskIfExists(dynamic folder, string taskName)
+        private static void DeleteTaskIfExists(object folder, string taskName)
         {
-            try { folder.DeleteTask(taskName, 0); }
+            try { ComCall(folder, "DeleteTask", taskName, 0); }
             catch { }
         }
 
