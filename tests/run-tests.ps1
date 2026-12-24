@@ -4,6 +4,8 @@ param(
     [string]$Filter = "",
     # Skip the x86 PowerShell run (the x86 compile check always runs).
     [switch]$SkipX86,
+    # Run optional non-failing optimization baseline benchmarks after x64 tests.
+    [switch]$Bench,
     # Internal mode: execute an already-compiled test DLL in the current PowerShell process.
     [string]$RunAssembly = ""
 )
@@ -111,6 +113,19 @@ try {
     }
     if ($rc64 -ne 0) {
         exit $rc64
+    }
+
+    if ($Bench) {
+        if ([IntPtr]::Size -eq 8) {
+            Write-Host "=== BENCH x64 ==="
+            $benchAsm = [System.Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes($dllTest64))
+            $benchType = $benchAsm.GetType("WinPanel.Tests.Tests_OptimizationGuards")
+            if ($benchType -ne $null) {
+                $benchType.GetMethod("RunBench", [Type[]]@()).Invoke($null, @()) | Out-Null
+            }
+        } else {
+            Write-Host "=== BENCH x64=SKIP (requires 64-bit PowerShell host) ==="
+        }
     }
 
     # 4) Run x86 tests under SysWOW64 PowerShell when available

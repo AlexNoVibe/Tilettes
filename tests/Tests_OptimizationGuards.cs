@@ -1,0 +1,693 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Reflection;
+using System.Runtime.Serialization;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace WinPanel.Tests
+{
+    public static class Tests_OptimizationGuards
+    {
+        public static int RunAll(string filter)
+        {
+            int ran = 0;
+            if (Runner.Group(filter, "TestRecordsGoldenXml", TestRecordsGoldenXml)) ran++;
+            if (Runner.Group(filter, "TestSettingsEncodingAndEdgeCases", TestSettingsEncodingAndEdgeCases)) ran++;
+            if (Runner.Group(filter, "TestZipEdgeCasesAndCorruption", TestZipEdgeCasesAndCorruption)) ran++;
+            if (Runner.Group(filter, "TestConsoleEdgeCases", TestConsoleEdgeCases)) ran++;
+            if (Runner.Group(filter, "TestSearchCoreAndHistoryGuards", TestSearchCoreAndHistoryGuards)) ran++;
+            if (Runner.Group(filter, "TestGridLargeTilesAndIdempotence", TestGridLargeTilesAndIdempotence)) ran++;
+            if (Runner.Group(filter, "TestFileTypesWildcardPriority", TestFileTypesWildcardPriority)) ran++;
+            return ran;
+        }
+
+        // Optional non-failing baseline benchmark invoked by run-tests.ps1 -Bench.
+        public static void RunBench()
+        {
+            string benchDir = Path.Combine(Path.GetTempPath(), "tilettes_bench_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(benchDir);
+            string prevLog = AppLog.OverridePath;
+            string prevBm = MiniExplorerForm.BookmarksPathOverride;
+            AppLog.OverridePath = Path.Combine(benchDir, "bench_log.txt");
+            MiniExplorerForm.BookmarksPathOverride = Path.Combine(benchDir, "bench_bookmarks.xml");
+            try
+            {
+                // 1) Records Save/Load (300 items across 3 tabs)
+                var rec = new Records();
+                for (int t = 0; t < 3; t++)
+                {
+                    var tab = new TabData { Name = "Tab" + t, IsGridLayout = true, Row = t };
+                    for (int i = 0; i < 100; i++)
+                    {
+                        tab.Items.Add(new ShortcutItem
+                        {
+                            Name = "Item " + t + "_" + i,
+                            Path = @"C:\Apps\Tool" + i + ".exe",
+                            GridX = i % 16,
+                            GridY = i / 16,
+                            Size = 1,
+                            ShortDescription = "Description for benchmark item " + i
+                        });
+                    }
+                    rec.Tabs.Add(tab);
+                }
+                string recPath = Path.Combine(benchDir, "bench_records.xml");
+                Stopwatch sw = Stopwatch.StartNew();
+                rec.Save(recPath);
+                long recSaveMs = sw.ElapsedMilliseconds;
+                sw.Restart();
+                Records.Load(recPath);
+                long recLoadMs = sw.ElapsedMilliseconds;
+                Console.WriteLine("  [bench] Records Save (300 items): " + recSaveMs + " ms, Load: " + recLoadMs + " ms");
+
+                // 2) Settings Load x20
+                string iniPath = Path.Combine(benchDir, "bench_settings.ini");
+                new Settings().Save(iniPath);
+                sw.Restart();
+                for (int i = 0; i < 20; i++) Settings.Load(iniPath);
+                sw.Stop();
+                Console.WriteLine("  [bench] Settings.Load x20: " + sw.ElapsedMilliseconds + " ms");
+
+                // 3) ZipWriter + ZipReader List/Extract (120 files)
+                string zSrc = Path.Combine(benchDir, "zsrc");
+                string zDst = Path.Combine(benchDir, "zdst");
+                Directory.CreateDirectory(zSrc);
+                var pairs = new List<KeyValuePair<string, string>>();
+                byte[] payload = Encoding.UTF8.GetBytes(new string('A', 4096));
+                for (int i = 0; i < 120; i++)
+                {
+                    string f = Path.Combine(zSrc, "f_" + i + ".dat");
+                    File.WriteAllBytes(f, payload);
+                    pairs.Add(new KeyValuePair<string, string>("sub/f_" + i + ".dat", f));
+                }
+                string zPath = Path.Combine(benchDir, "bench.zip");
+                sw.Restart();
+                ZipWriter.Create(zPath, pairs);
+                long zWriteMs = sw.ElapsedMilliseconds;
+                sw.Restart();
+                var entries = ZipReader.List(zPath);
+                foreach (var e in entries) ZipReader.Extract(zPath, e, Path.Combine(zDst, e.Name.Replace('/', '\\')));
+                long zReadMs = sw.ElapsedMilliseconds;
+                Console.WriteLine("  [bench] Zip (120x4KB) Create: " + zWriteMs + " ms, List+Extract: " + zReadMs + " ms");
+
+                // 4) SearchCore.Run (1500 items x 20 queries)
+                var items = new List<SearchItem>(1500);
+                for (int i = 0; i < 1500; i++)
+                {
+                    string nm = "Application_" + i + "_ProjectTool.exe";
+                    string low = nm.ToLowerInvariant();
+                    ulong ma, mb;
+                    SearchCore.MakeMask(low, out ma, out mb);
+                    items.Add(new SearchItem { Name = nm, NameLower = low, FullPath = @"C:\Apps\" + nm, MaskA = ma, MaskB = mb });
+                }
+                string[] queries = new string[] { "proj", "tool", "app_5", "ptool", "999" };
+                sw.Restart();
+                for (int r = 0; r < 4; r++)
+                    foreach (string q in queries) SearchCore.Run(q, items, 50);
+                sw.Stop();
+                Console.WriteLine("  [bench] SearchCore.Run (1500 items x 20 queries): " + sw.ElapsedMilliseconds + " ms");
+
+                // 5) MiniExplorer streaming console (200 lines)
+                long conMs = -1;
+                string savedLang = Loc.Lang;
+                var sta = new Thread(delegate()
+                {
+                    try
+                    {
+                        Loc.Lang = "en";
+                        using (var f = new MiniExplorerForm(benchDir, new Settings(), iniPath))
+                        {
+                            f.CreateControl();
+                            f.PerformLayout();
+                            var mi = f.GetType().GetMethod("AppendConsole",
+                                BindingFlags.Instance | BindingFlags.NonPublic, null,
+                                new Type[] { typeof(string), typeof(Color), typeof(int) }, null);
+                            Stopwatch csw = Stopwatch.StartNew();
+                            for (int i = 0; i < 200; i++)
+                                mi.Invoke(f, new object[] { "ROW " + (i % 5) + "   CPU " + i + "%   MEM 128MB", Color.White, 2 });
+                            csw.Stop();
+                            conMs = csw.ElapsedMilliseconds;
+                        }
+                    }
+                    finally { Loc.Lang = savedLang; }
+                });
+                sta.IsBackground = true;
+                sta.SetApartmentState(ApartmentState.STA);
+                sta.Start();
+                bool benchJoined = sta.Join(30000);
+                if (!benchJoined)
+                    Console.WriteLine("  [bench] MiniExplorer AppendConsole: TIMEOUT (>30s)");
+                else
+                    Console.WriteLine("  [bench] MiniExplorer AppendConsole (200 streaming lines): " + conMs + " ms");
+            }
+            finally
+            {
+                AppLog.OverridePath = prevLog;
+                MiniExplorerForm.BookmarksPathOverride = prevBm;
+                try { if (Directory.Exists(benchDir)) Directory.Delete(benchDir, true); } catch { }
+            }
+        }
+
+        // Guard #19: golden XML round-trip for Records before replacing XmlSerializer.
+        private static void TestRecordsGoldenXml()
+        {
+            var rec = new Records();
+
+            // Tab 1: full metadata, 3-level nested children, special XML chars, GridX=-1, Src, TileGroup
+            var t1 = new TabData
+            {
+                Name = "Рабочая & <тест> \"1\" 'ok'",
+                IsGridLayout = true,
+                Row = 2,
+                Kind = "normal",
+                TabColor = "112233",
+                TabAlpha = 180,
+                BgColor = "445566",
+                BgAlpha = 90
+            };
+            var g = new TileGroup
+            {
+                Name = "Группа <A & B>",
+                X = 1, Y = 2, W = 6, H = 4,
+                FixedW = 6, FixedH = 0,
+                BgColor = "AABBCC", BgAlpha = 120,
+                BorderWidth = 2, CornerRadius = 8,
+                KeepTileBg = true,
+                FontName = "Segoe UI", FontSize = 11,
+                FontStyle = "Bold", FontAlign = "Center", FontColor = "FFFFFF"
+            };
+            t1.EnsureGroups().Add(g);
+
+            var leaf = new ShortcutItem
+            {
+                Name = "Лист & 日本語 <x>",
+                Path = @"C:\Dir & Name\app.exe",
+                X = 10, Y = 20, GridX = -1, GridY = -1, Size = 3,
+                IsFolder = false,
+                CustomIconPath = @"C:\ico\leaf.png",
+                ShortDescription = "desc \"quoted\" 'apos' & <tag>",
+                Src = "file:C:\\Start\\app.lnk",
+                IsUwp = true,
+                AuraColor = "FF00AA",
+                AuraAlpha = 200
+            };
+            var lvl2 = new ShortcutItem { Name = "Folder L2", IsFolder = true, Size = 1 };
+            lvl2.Children.Add(leaf);
+            var lvl1 = new ShortcutItem { Name = "Folder L1", IsFolder = true, Size = 2, GridX = 0, GridY = 0 };
+            lvl1.Children.Add(lvl2);
+            t1.Items.Add(lvl1);
+            rec.Tabs.Add(t1);
+
+            // Tab 2: Groups intentionally left null (legacy records contract).
+            var t2 = new TabData { Name = "Legacy", IsGridLayout = false, Row = 0, Groups = null };
+            rec.Tabs.Add(t2);
+
+            string xmlPath = Path.Combine(Runner.tempDir, "golden_records.xml");
+            rec.Save(xmlPath);
+            Records back = Records.Load(xmlPath);
+
+            Runner.Check("GoldenXml: 2 tabs loaded", back != null && back.Tabs.Count == 2, "");
+            if (back != null && back.Tabs.Count == 2)
+            {
+                TabData bt1 = back.Tabs[0];
+                Runner.CheckEq("GoldenXml: tab1 name special chars", t1.Name, bt1.Name);
+                Runner.Check("GoldenXml: tab1 row & colors",
+                    bt1.IsGridLayout && bt1.Row == 2 && bt1.Kind == "normal" &&
+                    bt1.TabColor == "112233" && bt1.TabAlpha == 180 &&
+                    bt1.BgColor == "445566" && bt1.BgAlpha == 90, "");
+                Runner.Check("GoldenXml: TileGroup preserved",
+                    bt1.Groups != null && bt1.Groups.Count == 1 &&
+                    bt1.Groups[0].Name == g.Name && bt1.Groups[0].FixedW == 6 &&
+                    bt1.Groups[0].KeepTileBg && bt1.Groups[0].CornerRadius == 8 &&
+                    bt1.Groups[0].FontAlign == "Center" && bt1.Groups[0].FontColor == "FFFFFF", "");
+
+                ShortcutItem bLeaf = bt1.Items[0].Children[0].Children[0];
+                Runner.CheckEq("GoldenXml: 3-level leaf name", leaf.Name, bLeaf.Name);
+                Runner.CheckEq("GoldenXml: 3-level leaf path", leaf.Path, bLeaf.Path);
+                Runner.CheckEq("GoldenXml: 3-level leaf custom icon", leaf.CustomIconPath, bLeaf.CustomIconPath);
+                Runner.CheckEq("GoldenXml: 3-level leaf desc", leaf.ShortDescription, bLeaf.ShortDescription);
+                Runner.CheckEq("GoldenXml: 3-level leaf Src", leaf.Src, bLeaf.Src);
+                Runner.Check("GoldenXml: leaf GridX=-1, Size=3, Uwp, Aura",
+                    bLeaf.GridX == -1 && bLeaf.GridY == -1 && bLeaf.Size == 3 &&
+                    bLeaf.IsUwp && bLeaf.AuraColor == "FF00AA" && bLeaf.AuraAlpha == 200, "");
+                Runner.Check("GoldenXml: legacy tab Groups null tolerated",
+                    back.Tabs[1].EnsureGroups().Count == 0 && !back.Tabs[1].IsGridLayout, "");
+            }
+
+            // Unknown tags + UTF-8 BOM and no-BOM must load cleanly.
+            string unknownXml =
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n" +
+                "<Records><FutureRoot>ignored</FutureRoot><Tabs><TabData>" +
+                "<Name>UnknownOK</Name><IsGridLayout>true</IsGridLayout><FutureTabField>123</FutureTabField>" +
+                "<Items><ShortcutItem><Name>ItemX</Name><Size>1</Size><FutureItem>abc</FutureItem></ShortcutItem></Items>" +
+                "</TabData></Tabs></Records>";
+            string pBom = Path.Combine(Runner.tempDir, "rec_bom.xml");
+            string pNoBom = Path.Combine(Runner.tempDir, "rec_nobom.xml");
+            File.WriteAllText(pBom, unknownXml, new UTF8Encoding(true));
+            File.WriteAllText(pNoBom, unknownXml, new UTF8Encoding(false));
+            Records rBom = Records.Load(pBom);
+            Records rNoBom = Records.Load(pNoBom);
+            Runner.CheckEq("GoldenXml: unknown tags + UTF-8 BOM", "UnknownOK", rBom.Tabs[0].Name);
+            Runner.CheckEq("GoldenXml: unknown tags + UTF-8 no BOM", "ItemX", rNoBom.Tabs[0].Items[0].Name);
+
+            // Empty <Tabs /> returns default "Main" tab.
+            string pEmpty = Path.Combine(Runner.tempDir, "rec_empty.xml");
+            File.WriteAllText(pEmpty, "<Records><Tabs /></Records>", Encoding.UTF8);
+            Records rEmpty = Records.Load(pEmpty);
+            Runner.Check("GoldenXml: empty Tabs returns default Main",
+                rEmpty.Tabs.Count == 1 && rEmpty.Tabs[0].Name == "Main", "");
+        }
+
+        // Guard #20 & #11: Settings encodings, special values, and section isolation.
+        private static void TestSettingsEncodingAndEdgeCases()
+        {
+            string longArgs = "-NoExit -Command \"Set-Location -LiteralPath '" + new string('x', 190) + "'\"";
+            string iniText =
+                "; top comment\r\n" +
+                "[Meta]\r\n" +
+                "InstallDir=D:\\OldMeta\\\r\n" +
+                "Language=ja\r\n" +
+                "[Settings]\r\n" +
+                "Language=ru\r\n" +
+                "FolderOpenProgram=C:\\Папка\\tc.exe\r\n" +
+                "FolderOpenPreset=\r\n" +
+                "FolderConsole=" + longArgs + "\r\n" +
+                "StartupWidth=1024\r\n";
+
+            // UTF-16 LE BOM (classic WinAPI GetPrivateProfileString Unicode support)
+            string pUtf16 = Path.Combine(Runner.tempDir, "st_utf16.ini");
+            File.WriteAllText(pUtf16, iniText, Encoding.Unicode);
+            Settings s16 = Settings.Load(pUtf16);
+            Runner.CheckEq("Settings: UTF-16 LE ignores [Meta] Language", "ru", s16.Language);
+            Runner.CheckEq("Settings: UTF-16 LE cyrillic path", @"C:\Папка\tc.exe", s16.FolderOpenProgram);
+            Runner.CheckEq("Settings: UTF-16 LE empty key preserved", "", s16.FolderOpenPreset);
+            Runner.CheckEq("Settings: UTF-16 LE value with '=' and length preserved", longArgs, s16.FolderConsole);
+            Runner.Check("Settings: UTF-16 LE width parsed", s16.StartupWidth == 1024, "w=" + s16.StartupWidth);
+
+            // ANSI (Encoding.Default) with ASCII keys
+            string pAnsi = Path.Combine(Runner.tempDir, "st_ansi.ini");
+            File.WriteAllText(pAnsi,
+                "[Settings]\r\nLanguage=de\r\nFolderConsole=/K \"echo a=b\"\r\nStartupWidth=888\r\n",
+                Encoding.Default);
+            Settings sAnsi = Settings.Load(pAnsi);
+            Runner.CheckEq("Settings: ANSI Language", "de", sAnsi.Language);
+            Runner.CheckEq("Settings: ANSI '=' inside value", "/K \"echo a=b\"", sAnsi.FolderConsole);
+            Runner.Check("Settings: ANSI width", sAnsi.StartupWidth == 888, "w=" + sAnsi.StartupWidth);
+
+            // IniFile section isolation: [Meta] InstallDir does not bleed into [Settings].
+            IniFile ini = new IniFile(pUtf16);
+            Runner.CheckEq("IniFile: reads [Settings] Language", "ru", ini.Read("Language"));
+            Runner.CheckEq("IniFile: [Meta] InstallDir absent in [Settings]", "", ini.Read("InstallDir"));
+        }
+
+        // Guard #12: large zip, 0-byte file, CRC corruption, truncation, ValidateBackupZip, overwrite restore.
+        private static void TestZipEdgeCasesAndCorruption()
+        {
+            string srcDir = Path.Combine(Runner.tempDir, "zip_edge_src");
+            string dstDir = Path.Combine(Runner.tempDir, "zip_edge_dst");
+            Directory.CreateDirectory(srcDir);
+            Directory.CreateDirectory(dstDir);
+
+            var pairs = new List<KeyValuePair<string, string>>();
+            var expected = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            var rng = new Random(42);
+
+            for (int i = 0; i < 120; i++)
+            {
+                string name = (i == 0) ? "empty_0.bin" :
+                              (i == 1) ? "nested/файл_1.txt" :
+                              (i % 2 == 0) ? "grp/rep_" + i + ".txt" : "grp/rnd_" + i + ".bin";
+                byte[] data;
+                if (i == 0) data = new byte[0];
+                else if (i == 1) data = Encoding.UTF8.GetBytes("Кириллица внутри архива");
+                else if (i % 2 == 0) data = Encoding.ASCII.GetBytes(new string((char)('A' + (i % 26)), 2048));
+                else { data = new byte[512]; rng.NextBytes(data); }
+
+                string full = Path.Combine(srcDir, "src_" + i + ".bin");
+                File.WriteAllBytes(full, data);
+                pairs.Add(new KeyValuePair<string, string>(name, full));
+                expected[name] = data;
+            }
+
+            string zipPath = Path.Combine(Runner.tempDir, "zip_120.zip");
+            Runner.Check("ZipEdge: create 120-entry archive", ZipWriter.Create(zipPath, pairs), zipPath);
+
+            var entries = ZipReader.List(zipPath);
+            Runner.Check("ZipEdge: list returns 120 entries", entries.Count == 120, "count=" + entries.Count);
+
+            int mismatch = 0;
+            foreach (var e in entries)
+            {
+                string outFile = Path.Combine(dstDir, e.Name.Replace('/', Path.DirectorySeparatorChar));
+                ZipReader.Extract(zipPath, e, outFile);
+                byte[] actual = File.ReadAllBytes(outFile);
+                byte[] exp = expected[e.Name];
+                if (actual.Length != exp.Length) { mismatch++; continue; }
+                for (int k = 0; k < exp.Length; k++)
+                    if (actual[k] != exp[k]) { mismatch++; break; }
+            }
+            Runner.Check("ZipEdge: all 120 files extracted byte-for-byte", mismatch == 0, "mismatch=" + mismatch);
+
+            // Corrupt CRC in central directory -> Extract must throw IOException.
+            byte[] raw = File.ReadAllBytes(zipPath);
+            long eocd = ZipReader.FindEocd(raw);
+            uint dirStart = BitConverter.ToUInt32(raw, (int)eocd + 16);
+            string crcBadZip = Path.Combine(Runner.tempDir, "zip_bad_crc.zip");
+            byte[] crcBuf = (byte[])raw.Clone();
+            crcBuf[dirStart + 16] ^= 0xFF;
+            File.WriteAllBytes(crcBadZip, crcBuf);
+            var crcEntries = ZipReader.List(crcBadZip);
+            bool crcThrew = false;
+            try { ZipReader.Extract(crcBadZip, crcEntries[0], Path.Combine(dstDir, "should_fail.bin")); }
+            catch (IOException) { crcThrew = true; }
+            Runner.Check("ZipEdge: corrupted CRC throws IOException", crcThrew, "");
+
+            // Truncated archive -> List must throw IOException.
+            string truncZip = Path.Combine(Runner.tempDir, "zip_trunc.zip");
+            byte[] truncBuf = new byte[Math.Max(0, raw.Length - 30)];
+            Array.Copy(raw, truncBuf, truncBuf.Length);
+            File.WriteAllBytes(truncZip, truncBuf);
+            bool truncThrew = false;
+            try { ZipReader.List(truncZip); }
+            catch (IOException) { truncThrew = true; }
+            Runner.Check("ZipEdge: truncated zip throws IOException", truncThrew, "");
+
+            // ValidateBackupZip contracts.
+            string fSet = Path.Combine(srcDir, "only_settings.ini");
+            string fRec = Path.Combine(srcDir, "only_records.xml");
+            string fFoo = Path.Combine(srcDir, "only_foo.txt");
+            File.WriteAllText(fSet, "[Settings]\r\nLanguage=en\r\n");
+            File.WriteAllText(fRec, "<Records><Tabs /></Records>");
+            File.WriteAllText(fFoo, "not a backup");
+
+            string zSet = Path.Combine(Runner.tempDir, "val_set.zip");
+            string zRec = Path.Combine(Runner.tempDir, "val_rec.zip");
+            string zFoo = Path.Combine(Runner.tempDir, "val_foo.zip");
+            ZipWriter.Create(zSet, new List<KeyValuePair<string, string>> { new KeyValuePair<string, string>("settings.ini", fSet) });
+            ZipWriter.Create(zRec, new List<KeyValuePair<string, string>> { new KeyValuePair<string, string>("records.xml", fRec) });
+            ZipWriter.Create(zFoo, new List<KeyValuePair<string, string>> { new KeyValuePair<string, string>("foo.txt", fFoo) });
+
+            Runner.CheckEq("BackupValidate: settings.ini only accepted", null, BackupManager.ValidateBackupZip(zSet));
+            Runner.CheckEq("BackupValidate: records.xml only accepted", null, BackupManager.ValidateBackupZip(zRec));
+            Runner.Check("BackupValidate: unrelated zip rejected", BackupManager.ValidateBackupZip(zFoo) != null, "");
+
+            // RestoreZip overwrites existing file content cleanly.
+            string prevBase = BackupManager.BaseDirOverride;
+            string ovDir = Path.Combine(Runner.tempDir, "bm_overwrite");
+            Directory.CreateDirectory(ovDir);
+            File.WriteAllText(Path.Combine(ovDir, "settings.ini"), "[Settings]\r\nLanguage=ru\r\n");
+            try
+            {
+                BackupManager.BaseDirOverride = ovDir;
+                int cnt;
+                string err = BackupManager.RestoreZip(zSet, out cnt);
+                Runner.CheckEq("BackupRestore: overwrite succeeds", null, err);
+                Runner.Check("BackupRestore: replaces old settings.ini",
+                    File.ReadAllText(Path.Combine(ovDir, "settings.ini")).IndexOf("Language=en", StringComparison.Ordinal) >= 0, "");
+            }
+            finally { BackupManager.BaseDirOverride = prevBase; }
+        }
+
+        // Guard #27: console overwrite mode, x20 dedupe, grow/shrink table redraw, desync reset.
+        private static void TestConsoleEdgeCases()
+        {
+            Exception caught = null;
+            var t = new Thread(delegate()
+            {
+                string savedLang = Loc.Lang;
+                try
+                {
+                    Loc.Lang = "en";
+                    string dir = Path.Combine(Runner.tempDir, "con_edge");
+                    Directory.CreateDirectory(dir);
+                    using (var form = new MiniExplorerForm(dir, new Settings(), Path.Combine(dir, "s.ini")))
+                    {
+                        form.CreateControl();
+                        form.PerformLayout();
+
+                        var consoleOut = (RichTextBox)form.GetType().GetField("consoleOut", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                        var miAppend = form.GetType().GetMethod("AppendConsole", BindingFlags.Instance | BindingFlags.NonPublic, null,
+                            new Type[] { typeof(string), typeof(Color), typeof(int) }, null);
+                        var miReset = form.GetType().GetMethod("ResetFrameTracking", BindingFlags.Instance | BindingFlags.NonPublic, null,
+                            Type.EmptyTypes, null);
+                        var miTryFrame = form.GetType().GetMethod("TryFrameRedraw", BindingFlags.Instance | BindingFlags.NonPublic, null,
+                            new Type[] { typeof(string) }, null);
+
+                        // mode 1 after mode 0 must NOT overwrite mode 0 banner.
+                        // NOTE (real bug found for #27): in src/miniexplorerform.cs:3086-3096,
+                        // lastAppendWasOverwrite is never armed on the first mode == 1 call,
+                        // so subsequent mode == 1 lines append instead of overwriting.
+                        consoleOut.Clear();
+                        miReset.Invoke(form, null);
+                        miAppend.Invoke(form, new object[] { "BANNER_KEEP", Color.White, 0 });
+                        miAppend.Invoke(form, new object[] { "PROG_10%", Color.White, 1 });
+                        miAppend.Invoke(form, new object[] { "PROG_50%", Color.White, 1 });
+                        miAppend.Invoke(form, new object[] { "PROG_100%", Color.White, 1 });
+                        string m1 = consoleOut.Text;
+                        Runner.Check("ConsoleEdge: mode 1 preserves mode 0 banner",
+                            m1.IndexOf("BANNER_KEEP", StringComparison.Ordinal) >= 0, m1);
+                        Runner.Check("ConsoleEdge: mode 1 keeps latest frame",
+                            m1.IndexOf("PROG_100%", StringComparison.Ordinal) >= 0, m1);
+                        bool lastOverwrite = (bool)form.GetType().GetField("lastAppendWasOverwrite",
+                            BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                        Runner.Check("ConsoleEdge: current mode 1 quirk (lastAppendWasOverwrite stays false)",
+                            !lastOverwrite && m1.IndexOf("PROG_10%", StringComparison.Ordinal) >= 0, m1);
+
+                        // x20 dedupe.
+                        consoleOut.Clear();
+                        miReset.Invoke(form, null);
+                        miAppend.Invoke(form, new object[] { "SEP", Color.White, 0 });
+                        for (int i = 0; i < 20; i++)
+                            miAppend.Invoke(form, new object[] { "tick", Color.White, 2 });
+                        string beforeEmpty = consoleOut.Text;
+                        Runner.Check("ConsoleEdge: x20 duplicate collapsing",
+                            beforeEmpty.IndexOf("tick  \u00D720", StringComparison.Ordinal) >= 0 &&
+                            beforeEmpty.IndexOf("\u00D719", StringComparison.Ordinal) < 0,
+                            beforeEmpty);
+
+                        // Empty and null inputs currently fall through from `mode == 2 && !IsNullOrEmpty`
+                        // to mode 0 (appending two blank lines and resetting frame tracking).
+                        miAppend.Invoke(form, new object[] { "", Color.White, 2 });
+                        miAppend.Invoke(form, new object[] { null, Color.White, 2 });
+                        Runner.CheckEq("ConsoleEdge: empty/null mode 2 currently append blank lines",
+                            beforeEmpty + "\n\n", consoleOut.Text);
+
+                        // Multi-frame grow (2 -> 4 rows) with varying line lengths.
+                        consoleOut.Clear();
+                        miReset.Invoke(form, null);
+                        string hdr = "ID      STATUS      DETAIL";
+                        miAppend.Invoke(form, new object[] { hdr, Color.White, 2 });
+                        miAppend.Invoke(form, new object[] { "1       old_short", Color.White, 2 });
+
+                        miAppend.Invoke(form, new object[] { hdr, Color.White, 2 });
+                        miAppend.Invoke(form, new object[] { "1       very_long_updated_row_alpha", Color.White, 2 });
+                        miAppend.Invoke(form, new object[] { "2       second_row_beta", Color.White, 2 });
+                        miAppend.Invoke(form, new object[] { "3       third_row_gamma", Color.White, 2 });
+                        string grew = consoleOut.Text;
+                        Runner.Check("ConsoleEdge: frame grow replaces old row and adds new",
+                            grew.IndexOf("very_long_updated_row_alpha", StringComparison.Ordinal) >= 0 &&
+                            grew.IndexOf("third_row_gamma", StringComparison.Ordinal) >= 0 &&
+                            grew.IndexOf("old_short", StringComparison.Ordinal) < 0,
+                            grew);
+
+                        // Multi-frame shrink after grow (4 -> 2 rows).
+                        // NOTE (real bug found for #27): src/miniexplorerform.cs:3129 moves
+                        // frameBlockStartChar when a frame grows, so the next header appends
+                        // a new block instead of redrawing the previous frame in place.
+                        miAppend.Invoke(form, new object[] { hdr, Color.White, 2 });
+                        miAppend.Invoke(form, new object[] { "1       shrunk_row_omega", Color.White, 2 });
+                        string shrunk = consoleOut.Text;
+                        Runner.Check("ConsoleEdge: frame shrink shows latest row (current append-on-grow quirk)",
+                            shrunk.IndexOf("shrunk_row_omega", StringComparison.Ordinal) >= 0 &&
+                            shrunk.IndexOf("third_row_gamma", StringComparison.Ordinal) < 0,
+                            shrunk);
+
+                        // External buffer mutation desync -> TryFrameRedraw resets safely and returns false.
+                        miReset.Invoke(form, null);
+                        consoleOut.Clear();
+                        miAppend.Invoke(form, new object[] { hdr, Color.White, 2 });
+                        miAppend.Invoke(form, new object[] { "r1      val1", Color.White, 2 });
+                        consoleOut.Text = "MUTATED_EXTERNALLY\n";
+                        bool consumed = (bool)miTryFrame.Invoke(form, new object[] { hdr });
+                        Runner.Check("ConsoleEdge: offset desync safely resets", !consumed, "");
+                    }
+                }
+                catch (Exception ex) { caught = ex; }
+                finally { Loc.Lang = savedLang; }
+            });
+            t.IsBackground = true;
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+            bool joined = t.Join(30000);
+            Runner.Check("ConsoleEdge: STA thread finished", joined, "");
+            if (caught != null) Runner.Check("ConsoleEdge: unexpected exception", false, caught.ToString());
+        }
+
+        // Guard #30: deterministic SearchCore scoring, >800 items cache/run, SearchHistoryStore ranking.
+        private static void TestSearchCoreAndHistoryGuards()
+        {
+            string savedPair = SearchCore.SearchPair;
+            FieldInfo fiEntries = typeof(SearchHistoryStore).GetField("entries", BindingFlags.Static | BindingFlags.NonPublic);
+            object savedEntries = fiEntries != null ? fiEntries.GetValue(null) : null;
+            try
+            {
+                SearchCore.SearchPair = "ru";
+                // Repeated calls across allowLevel 0..3 and varying query lengths must stay deterministic.
+                var vExact = SearchCore.Variants("notepad");
+                int sExact = SearchCore.Score("notepad", vExact, 0);
+                int sPrefix = SearchCore.Score("notepad++", vExact, 0);
+                int sSub = SearchCore.Score("my notepad app", vExact, 0);
+                Runner.Check("SearchGuard: exact > prefix > substring",
+                    sExact > sPrefix && sPrefix > sSub && sSub > 0,
+                    "e=" + sExact + " p=" + sPrefix + " s=" + sSub);
+
+                // Long query (>64 chars) and repeated calls must not leak state or throw.
+                string longQ = new string('a', 80);
+                var vLong = SearchCore.Variants(longQ);
+                int sl1 = SearchCore.Score(longQ, vLong, 2);
+                int sl2 = SearchCore.Score("zzzz", SearchCore.Variants("z"), 0);
+                int sl3 = SearchCore.Score(longQ, vLong, 2);
+                Runner.Check("SearchGuard: repeated Score deterministic across long/short",
+                    sl1 == sl3 && sl1 > 0 && sl2 > 0,
+                    "sl1=" + sl1 + " sl2=" + sl2 + " sl3=" + sl3);
+
+                // Large catalog (>800 items) respects limit and keeps exact match on top.
+                var big = new List<SearchItem>(1200);
+                for (int i = 0; i < 1200; i++)
+                {
+                    string n = i == 777 ? "targetapp" : "otheritem_" + i;
+                    ulong ma, mb;
+                    SearchCore.MakeMask(n, out ma, out mb);
+                    big.Add(new SearchItem { Name = n, NameLower = n, FullPath = @"C:\" + n, MaskA = ma, MaskB = mb });
+                }
+                var hits = SearchCore.Run("targetapp", big, 15);
+                Runner.Check("SearchGuard: 1200-item Run finds exact match first",
+                    hits.Count > 0 && hits.Count <= 15 && hits[0].Name == "targetapp",
+                    "count=" + hits.Count);
+
+                // SearchHistoryStore in-memory ranking (no disk writes).
+                if (fiEntries != null)
+                {
+                    var list = new List<SearchHistoryEntry>();
+                    list.Add(new SearchHistoryEntry
+                    {
+                        Query = "code", Name = "OldRare", Path = @"C:\old.exe",
+                        Count = 1, LastUsed = DateTime.Now.AddDays(-60).ToString("yyyy-MM-dd HH:mm:ss")
+                    });
+                    list.Add(new SearchHistoryEntry
+                    {
+                        Query = "code", Name = "RecentFreq", Path = @"C:\new.exe",
+                        Count = 8, LastUsed = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                    });
+                    list.Add(new SearchHistoryEntry
+                    {
+                        Query = "bad", Name = "BadDate", Path = @"C:\bad.exe",
+                        Count = 2, LastUsed = "not-a-date"
+                    });
+                    fiEntries.SetValue(null, list);
+
+                    var top = SearchHistoryStore.Top(3);
+                    Runner.Check("HistoryGuard: Top ranks recent+frequent first",
+                        top.Count == 3 && top[0].Name == "RecentFreq",
+                        "first=" + (top.Count > 0 ? top[0].Name : "none"));
+                    Runner.Check("HistoryGuard: Boost caps at 5 and ignores case",
+                        SearchHistoryStore.Boost("CODE", @"c:\new.exe") == 5,
+                        "boost=" + SearchHistoryStore.Boost("CODE", @"c:\new.exe"));
+                    Runner.Check("HistoryGuard: Boost missing returns 0",
+                        SearchHistoryStore.Boost("nope", @"c:\x.exe") == 0, "");
+                }
+            }
+            finally
+            {
+                SearchCore.SearchPair = savedPair;
+                if (fiEntries != null) fiEntries.SetValue(null, savedEntries);
+            }
+        }
+
+        // Guard #36: large tiles (Size 2/3/4) non-overlapping + EnsureTabFits idempotence.
+        private static void TestGridLargeTilesAndIdempotence()
+        {
+            MainForm mf = (MainForm)FormatterServices.GetUninitializedObject(typeof(MainForm));
+            Settings st = new Settings { GridColumns = 6, GridRows = 6, GridExtraRows = 0 };
+            typeof(MainForm).GetField("settings", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(mf, st);
+            MethodInfo miPlace = typeof(MainForm).GetMethod("PlaceInGrid",
+                BindingFlags.Instance | BindingFlags.NonPublic, null,
+                new Type[] { typeof(List<ShortcutItem>), typeof(ShortcutItem), typeof(int), typeof(int), typeof(int), typeof(int) },
+                null);
+
+            var placed = new List<ShortcutItem>();
+            int[] sizes = new int[] { 4, 2, 2, 3, 2, 1 };
+            foreach (int sz in sizes)
+            {
+                var it = new ShortcutItem { Name = "S" + sz, Size = sz, GridX = -1, GridY = -1 };
+                miPlace.Invoke(mf, new object[] { placed, it, 0, 0, 6, 6 });
+                placed.Add(it);
+            }
+
+            int overlaps = 0;
+            for (int i = 0; i < placed.Count; i++)
+            {
+                var a = placed[i];
+                Rectangle ra = new Rectangle(a.GridX, a.GridY, a.Size, a.Size);
+                for (int j = i + 1; j < placed.Count; j++)
+                {
+                    var b = placed[j];
+                    Rectangle rb = new Rectangle(b.GridX, b.GridY, b.Size, b.Size);
+                    if (ra.IntersectsWith(rb)) overlaps++;
+                }
+            }
+            Runner.Check("GridGuard: large tiles (4,3,2,1) placed with zero overlaps",
+                overlaps == 0, "overlaps=" + overlaps);
+
+            // EnsureTabFits idempotence.
+            var tab = new TabData { Name = "Idemp", IsGridLayout = true };
+            for (int i = 0; i < 10; i++)
+                tab.Items.Add(new ShortcutItem { Name = "I" + i, Size = 2, GridX = (i * 2) % 6, GridY = (i / 3) * 2 });
+            bool first = mf.EnsureTabFits(tab);
+            int itemsAfter1 = tab.Items.Count;
+            bool second = mf.EnsureTabFits(tab);
+            Runner.Check("GridGuard: EnsureTabFits packs overflow on first call", first, "");
+            Runner.Check("GridGuard: EnsureTabFits idempotent on second call",
+                !second && tab.Items.Count == itemsAfter1,
+                "second=" + second + " before=" + itemsAfter1 + " after=" + tab.Items.Count);
+        }
+
+        // Guard #18: wildcard mask priority (longest mask wins over shorter mask & extension).
+        private static void TestFileTypesWildcardPriority()
+        {
+            var saved = FileTypes.CloneRules();
+            try
+            {
+                var rules = new List<FileTypeRule>();
+                rules.Add(new FileTypeRule { Extension = ".txt", IconPath = "ext_txt" });
+                rules.Add(new FileTypeRule { Extension = "*.*", IconPath = "mask_any" });
+                rules.Add(new FileTypeRule { Extension = "*.gz", IconPath = "mask_gz" });
+                rules.Add(new FileTypeRule { Extension = "*.tar.gz", IconPath = "mask_targz" });
+                rules.Add(new FileTypeRule { Extension = "report_*.tar.gz", IconPath = "mask_report" });
+                FileTypes.ReplaceAll(rules);
+
+                Runner.CheckEq("FileTypesGuard: most specific mask wins",
+                    "mask_report", FileTypes.GetIconForPath(@"C:\d\report_2026.tar.gz"));
+                Runner.CheckEq("FileTypesGuard: *.tar.gz beats *.*",
+                    "mask_targz", FileTypes.GetIconForPath(@"C:\d\backup.tar.gz"));
+                // Current contract (for #18): ReplaceAll normalizes "*.gz" -> ".gz"
+                // (plain extension), while "*.*" stays a wildcard and therefore beats ".gz".
+                Runner.CheckEq("FileTypesGuard: normalized *.gz loses to wildcard *.*",
+                    "mask_any", FileTypes.GetIconForPath(@"C:\d\archive.gz"));
+                Runner.CheckEq("FileTypesGuard: wildcard *.* beats plain extension",
+                    "mask_any", FileTypes.GetIconForPath(@"C:\d\notes.txt"));
+                Runner.CheckEq("FileTypesGuard: unmatched extensionless file returns null",
+                    null, FileTypes.GetIconForPath(@"C:\d\README"));
+            }
+            finally
+            {
+                FileTypes.ReplaceAll(saved);
+            }
+        }
+    }
+}
