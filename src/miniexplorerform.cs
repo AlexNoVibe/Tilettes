@@ -442,7 +442,7 @@ namespace WinPanel
             btnConsoleRestart = FlatButton("Restart", 752, 437, 74, 22);
             btnConsoleRestart.Click += (s, e) => StartShell();
             btnConsoleClear = FlatButton("Clear", 682, 437, 64, 22);
-            btnConsoleClear.Click += (s, e) => { try { consoleOut.Clear(); } catch { } };
+            btnConsoleClear.Click += (s, e) => { try { ClearConsole(); } catch { } };
             btnConsoleStop = FlatButton(Loc.S("Stop", "Стоп"), 610, 437, 62, 22);
             btnConsoleStop.Click += (s, e) => StopConsoleCommand();
             tip.SetToolTip(btnConsoleStop, Loc.S("Stop the running command", "Остановить выполняющуюся команду"));
@@ -507,6 +507,7 @@ namespace WinPanel
             {
                 StopShell();
                 DisposeItemBuffer();
+                try { if (consoleFlushTimer != null) { consoleFlushTimer.Stop(); consoleFlushTimer.Dispose(); consoleFlushTimer = null; } } catch { }
                 try { if (consoleOut != null && consoleOut.Font != null && !ReferenceEquals(consoleOut.Font, this.Font)) consoleOut.Font.Dispose(); } catch { }
                 try { boldFont.Dispose(); } catch { }
                 foreach (var b in iconCache.Values)
@@ -2586,7 +2587,7 @@ namespace WinPanel
                         if (!watchHost.IsAlive())
                         {
                             if (shellGeneration == myGen)
-                                Ui(delegate { AppendConsole(Loc.S("[console process exited - press Restart]", "[процесс консоли завершён — нажмите «Перезапуск»]"), dimColor); });
+                                EnqueueConsole(Loc.S("[console process exited - press Restart]", "[процесс консоли завершён — нажмите «Перезапуск»]"), dimColor, 0);
                             break;
                         }
                         Thread.Sleep(250);
@@ -2656,7 +2657,7 @@ namespace WinPanel
                     {
                         bool current = false;
                         try { current = shellGeneration == myGen && shell != null && shell.Id == shellPid; } catch { }
-                        if (current) Ui(delegate { AppendConsole(Loc.S("[console process exited - press Restart]", "[процесс консоли завершён — нажмите «Перезапуск»]"), dimColor); });
+                        if (current) EnqueueConsole(Loc.S("[console process exited - press Restart]", "[процесс консоли завершён — нажмите «Перезапуск»]"), dimColor, 0);
                     };
                 }
 
@@ -2782,15 +2783,15 @@ namespace WinPanel
             if (l.IndexOf(Sentinel, StringComparison.Ordinal) >= 0)
             {
                 holdBlank = false;
-                Ui(delegate { AppendConsole(PromptText(), accentColor); });
+                EnqueueConsole(PromptText(), accentColor, 0);
                 return;
             }
             if (holdBlank)
             {
                 holdBlank = false;
-                Ui(delegate { AppendConsole("", textColor); });
+                EnqueueConsole("", textColor, 0);
             }
-            Ui(delegate { AppendConsole(l, textColor, overwrite ? 1 : 2); });
+            EnqueueConsole(l, textColor, overwrite ? 1 : 2);
         }
 
         // Removes ANSI escape sequences (CSI "ESC[...final", OSC "ESC]...BEL/ESC\\",
@@ -3049,6 +3050,133 @@ namespace WinPanel
         private int frameOldLen;      // line count of the frame being replaced
         private int frameLine;        // index of the next line inside the frame
 
+        // Shadow mirror of consoleOut's \n-normalized text so streaming redraws
+        // never copy the full RichTextBox.Text (~300 KB LOH allocations).
+        private readonly System.Text.StringBuilder consoleShadow = new System.Text.StringBuilder();
+        private bool deferConsoleScroll;
+
+        // Batched output queue from background shell reader threads.
+        private struct PendingConsoleLine
+        {
+            public string Text;
+            public Color Color;
+            public int Mode;
+        }
+        private readonly object consoleQueueGate = new object();
+        private readonly Queue<PendingConsoleLine> consoleQueue = new Queue<PendingConsoleLine>();
+        private bool consoleFlushScheduled;
+        private System.Windows.Forms.Timer consoleFlushTimer;
+        private const int WM_SETREDRAW = 0x000B;
+
+        private void ClearConsole()
+        {
+            if (consoleOut != null && !consoleOut.IsDisposed) consoleOut.Clear();
+            consoleShadow.Length = 0;
+            lastConsoleLine = null;
+            lastConsoleLineDup = 0;
+            lastAppendWasOverwrite = false;
+            ResetFrameTracking();
+        }
+
+        private void EnqueueConsole(string text, Color color, int mode)
+        {
+            bool schedule = false;
+            lock (consoleQueueGate)
+            {
+                if (consoleQueue.Count >= 4000)
+                {
+                    // Cap runaway output bursts while keeping the newest lines.
+                    consoleQueue.Dequeue();
+                }
+                consoleQueue.Enqueue(new PendingConsoleLine { Text = text, Color = color, Mode = mode });
+                if (!consoleFlushScheduled)
+                {
+                    consoleFlushScheduled = true;
+                    schedule = true;
+                }
+            }
+            if (schedule)
+            {
+                bool dispatched = TryUi(delegate
+                {
+                    if (this.IsDisposed || consoleOut == null || consoleOut.IsDisposed)
+                    {
+                        lock (consoleQueueGate) { consoleQueue.Clear(); consoleFlushScheduled = false; }
+                        return;
+                    }
+                    if (consoleFlushTimer == null)
+                    {
+                        consoleFlushTimer = new System.Windows.Forms.Timer();
+                        consoleFlushTimer.Interval = 35;
+                        consoleFlushTimer.Tick += delegate { FlushConsoleBatch(); };
+                    }
+                    if (!consoleFlushTimer.Enabled) consoleFlushTimer.Start();
+                });
+                if (!dispatched)
+                {
+                    lock (consoleQueueGate) { consoleFlushScheduled = false; }
+                }
+            }
+        }
+
+        private void FlushConsoleBatch()
+        {
+            if (consoleFlushTimer != null) consoleFlushTimer.Stop();
+            List<PendingConsoleLine> batch = null;
+            lock (consoleQueueGate)
+            {
+                consoleFlushScheduled = false;
+                if (consoleQueue.Count > 0)
+                {
+                    batch = new List<PendingConsoleLine>(consoleQueue.Count);
+                    while (consoleQueue.Count > 0) batch.Add(consoleQueue.Dequeue());
+                }
+            }
+            if (batch == null || batch.Count == 0 || this.IsDisposed || consoleOut == null || consoleOut.IsDisposed) return;
+
+            bool useRedraw = consoleOut.IsHandleCreated && batch.Count > 1;
+            if (useRedraw)
+            {
+                try { SendMessage(consoleOut.Handle, WM_SETREDRAW, 0, 0); } catch { useRedraw = false; }
+            }
+            deferConsoleScroll = true;
+            try
+            {
+                for (int i = 0; i < batch.Count; i++)
+                {
+                    var item = batch[i];
+                    AppendConsole(item.Text, item.Color, item.Mode);
+                }
+            }
+            finally
+            {
+                deferConsoleScroll = false;
+                if (useRedraw && consoleOut != null && !consoleOut.IsDisposed && consoleOut.IsHandleCreated)
+                {
+                    try { SendMessage(consoleOut.Handle, WM_SETREDRAW, 1, 0); consoleOut.Invalidate(); } catch { }
+                }
+                try
+                {
+                    consoleOut.SelectionStart = consoleOut.TextLength;
+                    consoleOut.ScrollToCaret();
+                }
+                catch { }
+            }
+        }
+
+        private void SyncShadowIfNeeded()
+        {
+            if (consoleOut != null && consoleShadow.Length != consoleOut.TextLength)
+            {
+                try
+                {
+                    consoleShadow.Length = 0;
+                    consoleShadow.Append(consoleOut.Text);
+                }
+                catch { }
+            }
+        }
+
         private void ResetFrameTracking()
         {
             frameReplacing = false;
@@ -3074,8 +3202,10 @@ namespace WinPanel
                 if (consoleOut.TextLength > 150000)
                 {
                     consoleOut.Clear();
+                    consoleShadow.Length = 0;
                     ResetFrameTracking();
                 }
+                SyncShadowIfNeeded();
 
                 if (mode == 2 && !string.IsNullOrEmpty(text))
                 {
@@ -3105,8 +3235,12 @@ namespace WinPanel
                 consoleOut.SelectionLength = 0;
                 consoleOut.SelectionColor = color;
                 consoleOut.AppendText(text + "\n");
-                consoleOut.SelectionStart = consoleOut.TextLength;
-                consoleOut.ScrollToCaret();
+                consoleShadow.Append(text).Append('\n');
+                if (!deferConsoleScroll)
+                {
+                    consoleOut.SelectionStart = consoleOut.TextLength;
+                    consoleOut.ScrollToCaret();
+                }
             }
             catch { }
         }
@@ -3143,13 +3277,24 @@ namespace WinPanel
             if (frameBlockStartChar >= 0 && frameBlock.Count >= 1 && frameBlock[0] == text
                 && text.IndexOf("  ", StringComparison.Ordinal) >= 0)
             {
-                // The block must still start at the remembered offset.
+                // The block must still start at the remembered offset (checked against shadow buffer).
                 bool aligned = false;
                 try
                 {
-                    string t = consoleOut.Text;
-                    aligned = frameBlockStartChar + frameBlock[0].Length <= t.Length
-                        && t.IndexOf(frameBlock[0], frameBlockStartChar, StringComparison.Ordinal) == frameBlockStartChar;
+                    string hdr = frameBlock[0];
+                    if (consoleShadow.Length == consoleOut.TextLength && frameBlockStartChar + hdr.Length <= consoleShadow.Length)
+                    {
+                        aligned = true;
+                        for (int k = 0; k < hdr.Length; k++)
+                        {
+                            if (consoleShadow[frameBlockStartChar + k] != hdr[k]) { aligned = false; break; }
+                        }
+                    }
+                    else if (consoleShadow.Length != consoleOut.TextLength)
+                    {
+                        // External buffer mutation detected — resync shadow and bail out so tracking resets.
+                        SyncShadowIfNeeded();
+                    }
                 }
                 catch { }
                 if (aligned)
@@ -3180,56 +3325,69 @@ namespace WinPanel
             consoleOut.SelectionLength = 0;
             consoleOut.SelectionColor = color;
             consoleOut.AppendText(text + "\n");
-            consoleOut.SelectionStart = consoleOut.TextLength;
-            consoleOut.ScrollToCaret();
+            consoleShadow.Append(text).Append('\n');
+            if (!deferConsoleScroll)
+            {
+                consoleOut.SelectionStart = consoleOut.TextLength;
+                consoleOut.ScrollToCaret();
+            }
         }
 
         // Replaces the line content at the character offset `pos` in place (the
         // line break stays); falls back to appending when the offset is out of
-        // range. The box is read-only — the lock is lifted for the rewrite.
+        // range. Uses consoleShadow instead of copying RichTextBox.Text.
         private void RewriteAt(int pos, string text)
         {
             try
             {
-                string t = consoleOut.Text;
-                if (pos < 0 || pos >= t.Length) { AppendConsoleCore(text, textColor); return; }
-                int end = t.IndexOf('\n', pos);
-                if (end < 0) end = t.Length;
+                int len = consoleShadow.Length;
+                if (pos < 0 || pos >= len) { AppendConsoleCore(text, textColor); return; }
+                int end = pos;
+                while (end < len && consoleShadow[end] != '\n') end++;
+                int repLen = end - pos;
                 consoleOut.ReadOnly = false;
                 try
                 {
                     consoleOut.SelectionStart = pos;
-                    consoleOut.SelectionLength = end - pos;
+                    consoleOut.SelectionLength = repLen;
                     consoleOut.SelectionColor = textColor;
                     consoleOut.SelectedText = text;
                 }
                 finally { consoleOut.ReadOnly = true; }
-                consoleOut.SelectionStart = consoleOut.TextLength;
-                consoleOut.ScrollToCaret();
+                if (repLen > 0) consoleShadow.Remove(pos, repLen);
+                if (!string.IsNullOrEmpty(text)) consoleShadow.Insert(pos, text);
+                if (!deferConsoleScroll)
+                {
+                    consoleOut.SelectionStart = consoleOut.TextLength;
+                    consoleOut.ScrollToCaret();
+                }
             }
             catch { }
         }
 
-        // Replaces the content of the last console line in place. Every append
-        // ends with a newline, so the "last line" starts before that trailing
-        // break; the box is read-only — the lock is lifted for the one rewrite.
+        // Replaces the content of the last console line in place. Uses
+        // consoleShadow instead of copying RichTextBox.Text.
         private void RewriteLastConsoleLine(string text, Color color)
         {
             try
             {
-                string t = consoleOut.Text;
-                int end = t.Length;
-                if (end > 0 && t[end - 1] == '\n') end--;
+                int end = consoleShadow.Length;
+                if (end > 0 && consoleShadow[end - 1] == '\n') end--;
                 consoleOut.ReadOnly = false;
                 try
                 {
                     if (end > 0)
                     {
-                        int idx = t.LastIndexOf('\n', end - 1, end);
-                        consoleOut.SelectionStart = idx + 1;
-                        consoleOut.SelectionLength = end - (idx + 1);
+                        int idx = end - 1;
+                        while (idx >= 0 && consoleShadow[idx] != '\n') idx--;
+                        int start = idx + 1;
+                        int repLen = end - start;
+                        consoleOut.SelectionStart = start;
+                        consoleOut.SelectionLength = repLen;
                         consoleOut.SelectionColor = color;
                         consoleOut.SelectedText = text;
+                        if (repLen > 0) consoleShadow.Remove(start, repLen);
+                        if (!string.IsNullOrEmpty(text)) consoleShadow.Insert(start, text);
                     }
                     else
                     {
@@ -3237,23 +3395,33 @@ namespace WinPanel
                         consoleOut.SelectionLength = 0;
                         consoleOut.SelectionColor = color;
                         consoleOut.AppendText(text + "\n");
+                        consoleShadow.Append(text).Append('\n');
                     }
                 }
                 finally { consoleOut.ReadOnly = true; }
-                consoleOut.SelectionStart = consoleOut.TextLength;
-                consoleOut.ScrollToCaret();
+                if (!deferConsoleScroll)
+                {
+                    consoleOut.SelectionStart = consoleOut.TextLength;
+                    consoleOut.ScrollToCaret();
+                }
             }
             catch { }
         }
 
         private void Ui(Action a)
         {
+            TryUi(a);
+        }
+
+        private bool TryUi(Action a)
+        {
             try
             {
-                if (this.IsDisposed || !this.IsHandleCreated) return;
+                if (this.IsDisposed || !this.IsHandleCreated) return false;
                 this.BeginInvoke(a);
+                return true;
             }
-            catch { }
+            catch { return false; }
         }
 
         private void OpenRealConsole()

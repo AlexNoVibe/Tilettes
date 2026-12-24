@@ -83,6 +83,34 @@ namespace WinPanel
             return res.ToArray();
         }
 
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private struct WIN32_FIND_DATA
+        {
+            public FileAttributes dwFileAttributes;
+            public System.Runtime.InteropServices.ComTypes.FILETIME ftCreationTime;
+            public System.Runtime.InteropServices.ComTypes.FILETIME ftLastAccessTime;
+            public System.Runtime.InteropServices.ComTypes.FILETIME ftLastWriteTime;
+            public uint nFileSizeHigh;
+            public uint nFileSizeLow;
+            public uint dwReserved0;
+            public uint dwReserved1;
+            [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string cFileName;
+            [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr, SizeConst = 14)]
+            public string cAlternateFileName;
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr FindFirstFileW(string lpFileName, out WIN32_FIND_DATA lpFindFileData);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        private static extern bool FindNextFileW(IntPtr hFindFile, out WIN32_FIND_DATA lpFindFileData);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool FindClose(IntPtr hFindFile);
+
+        private static readonly IntPtr InvalidHandleValue = new IntPtr(-1);
+
         private static void Build(string key, string[] roots)
         {
             int count = 0;
@@ -97,50 +125,44 @@ namespace WinPanel
                 while (queue.Count > 0 && !done)
                 {
                     string dir = queue.Dequeue();
+                    string pattern = dir.EndsWith("\\", StringComparison.Ordinal) ? dir + "*" : dir + "\\*";
+                    WIN32_FIND_DATA fd;
+                    IntPtr h = FindFirstFileW(pattern, out fd);
+                    if (h == InvalidHandleValue) continue;
                     try
                     {
-                        foreach (var d in Directory.EnumerateDirectories(dir))
+                        do
                         {
-                            try
+                            string name = fd.cFileName;
+                            if (name == "." || name == "..") continue;
+                            bool isDir = (fd.dwFileAttributes & FileAttributes.Directory) != 0;
+                            string fullPath = dir.EndsWith("\\", StringComparison.Ordinal) ? dir + name : dir + "\\" + name;
+                            if (isDir)
                             {
-                                var di = new DirectoryInfo(d);
-                                string nm = di.Name.ToLowerInvariant();
+                                string nm = name.ToLowerInvariant();
                                 bool skip = false;
                                 foreach (var b in badNames) if (nm == b) { skip = true; break; }
                                 if (!skip)
                                 {
-                                    var si = new SearchItem { Name = di.Name, Dir = dir, FullPath = d, IsDir = true };
+                                    var si = new SearchItem { Name = name, Dir = dir, FullPath = fullPath, IsDir = true };
                                     Prepare(si);
                                     buf.Add(si);
-                                    try
-                                    {
-                                        if ((di.Attributes & FileAttributes.ReparsePoint) == 0) queue.Enqueue(d);
-                                    }
-                                    catch { }
+                                    if ((fd.dwFileAttributes & FileAttributes.ReparsePoint) == 0) queue.Enqueue(fullPath);
                                 }
                             }
-                            catch { }
-                            count++;
-                            if (count % 400 == 0) Flush(key, buf, count);
-                            if (count >= CapPerRoot) { done = true; break; }
-                        }
-                        if (done) break;
-                        foreach (var f in Directory.EnumerateFiles(dir))
-                        {
-                            try
+                            else
                             {
-                                var fi = new FileInfo(f);
-                                var si = new SearchItem { Name = fi.Name, Dir = dir, FullPath = f, IsDir = false, Size = fi.Length };
+                                long size = ((long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+                                var si = new SearchItem { Name = name, Dir = dir, FullPath = fullPath, IsDir = false, Size = size };
                                 Prepare(si);
                                 buf.Add(si);
                             }
-                            catch { }
                             count++;
                             if (count % 400 == 0) Flush(key, buf, count);
                             if (count >= CapPerRoot) { done = true; break; }
-                        }
+                        } while (FindNextFileW(h, out fd));
                     }
-                    catch { }
+                    finally { FindClose(h); }
                 }
                 Flush(key, buf, count);
             }
@@ -461,6 +483,11 @@ namespace WinPanel
             return 400 - cost * 40 - lenDiff * 3;
         }
 
+        [ThreadStatic]
+        private static int[] tlsPrev;
+        [ThreadStatic]
+        private static int[] tlsCur;
+
         // Minimal substitutions needed to match v as a subsequence of name,
         // bounded by the allowance (-1 when it cannot fit).
         private static int ApproxSubsequence(string name, string v, int allow)
@@ -468,8 +495,16 @@ namespace WinPanel
             int m = v.Length;
             if (m == 0) return 0;
             const int INF = 1000;
-            var prev = new int[m + 1];
-            var cur = new int[m + 1];
+            int need = m + 1;
+            var prev = tlsPrev;
+            var cur = tlsCur;
+            if (prev == null || prev.Length < need)
+            {
+                prev = new int[Math.Max(need, 64)];
+                cur = new int[prev.Length];
+                tlsPrev = prev;
+                tlsCur = cur;
+            }
             for (int j = 1; j <= m; j++) prev[j] = INF;
             prev[0] = 0;
             int best = INF;
@@ -521,25 +556,27 @@ namespace WinPanel
                 vAllow[k] = Math.Max(1, variants[k].Length / 4);
             }
 
-            var scored = new List<KeyValuePair<int, SearchItem>>();
+            SearchItem[] snapshot;
             lock (Gate)
             {
-                for (int i = 0; i < source.Count; i++)
+                snapshot = source.ToArray();
+            }
+            var scored = new List<KeyValuePair<int, SearchItem>>();
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                var it = snapshot[i];
+                string nm = it.NameLower;
+                if (nm == null) nm = (it.Name ?? "").ToLowerInvariant();
+                ulong iA = it.MaskA, iB = it.MaskB;
+                if (iA == 0 && iB == 0 && nm.Length > 0) MakeMask(nm, out iA, out iB);
+                int best = -1;
+                for (int k = 0; k < vn; k++)
                 {
-                    var it = source[i];
-                    string nm = it.NameLower;
-                    if (nm == null) nm = (it.Name ?? "").ToLowerInvariant();
-                    ulong iA = it.MaskA, iB = it.MaskB;
-                    if (iA == 0 && iB == 0 && nm.Length > 0) MakeMask(nm, out iA, out iB);
-                    int best = -1;
-                    for (int k = 0; k < vn; k++)
-                    {
-                        if (MissingBits(vA[k], iA, vB[k], iB) > vAllow[k]) continue;
-                        int s = ScoreOne(nm, variants[k], 4);
-                        if (s > best) best = s;
-                    }
-                    if (best >= 0) scored.Add(new KeyValuePair<int, SearchItem>(best, it));
+                    if (MissingBits(vA[k], iA, vB[k], iB) > vAllow[k]) continue;
+                    int s = ScoreOne(nm, variants[k], 4);
+                    if (s > best) best = s;
                 }
+                if (best >= 0) scored.Add(new KeyValuePair<int, SearchItem>(best, it));
             }
             scored.Sort(delegate(KeyValuePair<int, SearchItem> a, KeyValuePair<int, SearchItem> b)
             {

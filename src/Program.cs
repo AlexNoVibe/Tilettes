@@ -648,6 +648,10 @@ namespace WinPanel
                 trayIcon.Visible = false;
                 trayIcon.Dispose();
                 if (appIcon != null) appIcon.Dispose();
+                Records.FlushPendingSave();
+                SearchHistoryStore.FlushPendingSave();
+                FlushPendingIconFails();
+                AppLog.Flush();
             };
             this.ResizeEnd += (s, e) => {
                 if (settings != null && !settings.AlwaysOpenAtSavedPos) {
@@ -674,33 +678,25 @@ namespace WinPanel
                 tabNavigations[tab] = new Stack<ShortcutItem>();
             }
 
-            // Start tab auto-layout: senior folders on the top row, their subfolders
-            // copied as quick-access tiles (pure re-layout of the mirror data — no
-            // path or content is touched). Safe to run on every start.
-            try
-            {
-                if (StartMenuSync.RelayoutStartTab(records, settings.GridColumns, settings.GridRows))
-                    records.Save(recordsPath);
-            }
+            // Batch startup layout, rename, and overflow migrations into one XML write.
+            bool startupRecordsChanged = false;
+            try { startupRecordsChanged |= StartMenuSync.RelayoutStartTab(records, settings.GridColumns, settings.GridRows); }
             catch (Exception ex) { AppLog.Write("Start tab layout", ex); }
 
-            // Keep the mirrored tab named canonically ("Пуск" / "Start"); the rename
-            // must not wait for the next scheduled sync.
-            try
-            {
-                if (StartMenuSync.EnsureTabName(records)) records.Save(recordsPath);
-            }
+            try { startupRecordsChanged |= StartMenuSync.EnsureTabName(records); }
             catch (Exception ex) { AppLog.Write("Start tab rename", ex); }
 
-            // Overflow protection: after the user shrank the grid, items that no
-            // longer fit move into a last-resort folder (kept for later restore).
             try
             {
-                bool changed = false;
-                foreach (var tab in records.Tabs) changed |= EnsureTabFits(tab);
-                if (changed) records.Save(recordsPath);
+                foreach (var tab in records.Tabs) startupRecordsChanged |= EnsureTabFits(tab);
             }
             catch (Exception ex) { AppLog.Write("Overflow pass", ex); }
+
+            if (startupRecordsChanged)
+            {
+                try { records.Save(recordsPath); }
+                catch (Exception ex) { AppLog.Write("Startup records save", ex); }
+            }
 
             // Test hook: WINPANEL_MOCK_UPDATE=0.6 renders the "Update" plate as
             // if a newer release existed — no network involved, lets the plate
@@ -1566,16 +1562,27 @@ namespace WinPanel
             catch { return false; }
         }
 
-        // The records were replaced underneath the form (Start Menu sync): re-read
-        // them, re-apply overflow protection and rebuild the UI.
+        // The records were replaced underneath the form (Start Menu sync): optionally
+        // re-read them from disk, re-apply overflow protection and rebuild the UI.
         public void OnDataExternallyChanged()
+        {
+            OnDataExternallyChanged(true);
+        }
+
+        public void OnDataExternallyChanged(bool reloadFromDisk)
         {
             try
             {
-                records = Records.Load(recordsPath);
+                if (reloadFromDisk)
+                {
+                    records = Records.Load(recordsPath);
+                    legacyMigrationsDone = false;
+                }
                 foreach (var tab in records.Tabs)
                     if (!tabNavigations.ContainsKey(tab)) tabNavigations[tab] = new Stack<ShortcutItem>();
-                foreach (var tab in records.Tabs) EnsureTabFits(tab);
+                bool overflowChanged = false;
+                foreach (var tab in records.Tabs) overflowChanged |= EnsureTabFits(tab);
+                if (overflowChanged) records.Save(recordsPath);
                 LoadTabs();
             }
             catch (Exception ex) { AppLog.Write("OnDataExternallyChanged", ex); }
@@ -3815,14 +3822,14 @@ namespace WinPanel
         // Names follow the current language, like the "Open Start menu" tile.
         // Called from LoadTabs, so a language switch re-labels the existing
         // tiles for free.
-        private void EnsurePowerTiles()
+        private bool EnsurePowerTiles()
         {
             try
             {
                 TabData startTab = null;
                 foreach (var t in records.Tabs)
                     if (t.Kind == "startmenu") { startTab = t; break; }
-                if (startTab == null) return;
+                if (startTab == null) return false;
 
                 string nShut = Loc.S("Shut down", "Завершение работы");
                 string nRestart = Loc.S("Restart", "Перезагрузка");
@@ -3862,9 +3869,9 @@ namespace WinPanel
                     }
                     changed = true;
                 }
-                if (changed) records.Save(recordsPath);
+                return changed;
             }
-            catch (Exception ex) { AppLog.Write("EnsurePowerTiles", ex); }
+            catch (Exception ex) { AppLog.Write("EnsurePowerTiles", ex); return false; }
         }
 
         // The power-tile dispatcher: a virtual "power:" path into the system
@@ -3901,16 +3908,16 @@ namespace WinPanel
         // "Apps (system)" folder of the mirrored Start tab, with the ordinary
         // icon pipeline), and tiles a v1.1.2 build already saved are removed
         // here. Runs from LoadTabs; a no-op once nothing matches.
-        private void RemoveLegacyUwpTiles()
+        private bool RemoveLegacyUwpTiles()
         {
             try
             {
                 bool changed = false;
                 foreach (var t in records.Tabs)
                     if (StripLegacyUwpTiles(t.Items)) changed = true;
-                if (changed) records.Save(recordsPath);
+                return changed;
             }
-            catch (Exception ex) { AppLog.Write("RemoveLegacyUwpTiles", ex); }
+            catch (Exception ex) { AppLog.Write("RemoveLegacyUwpTiles", ex); return false; }
         }
 
         private static bool StripLegacyUwpTiles(List<ShortcutItem> items)
@@ -4558,8 +4565,11 @@ namespace WinPanel
                 {
                     try
                     {
+                        string fsKey = "foldershell|" + item.Path.ToLowerInvariant();
+                        Image cachedShell = MediaThumbGet(fsKey);
+                        if (cachedShell != null) return cachedShell;
                         Image fresh = ShellItemApi.GetShellIcon(item.Path, 96);
-                        if (fresh != null) return fresh;
+                        if (fresh != null) return MediaThumbPut(fsKey, fresh);
                     }
                     catch { }
                 }
@@ -4589,6 +4599,10 @@ namespace WinPanel
 
         internal static bool FileExistsMemoized(string path)
         {
+            if (string.IsNullOrEmpty(path)) return false;
+            // Never stat UNC / network paths on the UI thread; assume present so the
+            // caller queues extraction on the slow background worker.
+            if (IconExtractor.IsNetworkPath(path)) return true;
             int now = Environment.TickCount;
             lock (ExistsMemoGate)
             {
@@ -4648,7 +4662,16 @@ namespace WinPanel
         private const int IconFailProbesNoDrive = 1 + 2; // = 1 + IconFailRetryMinutes.Length
         private const int IconFailCap = 512;
         private static readonly string IconFailFile = BuildIconFailFile();
-        private static bool iconFailLoaded;
+        private static volatile bool iconFailLoaded;
+        private static readonly object IconFailSaveGate = new object();
+        private static readonly object IconFailFileGate = new object();
+        private static System.Threading.Timer iconFailSaveTimer;
+        private static bool iconFailDirty;
+        private const int IconFailSaveDebounceMs = 500;
+        private static readonly object DrivesGate = new object();
+        private static string[] cachedDrives;
+        private static int cachedDrivesAt;
+        private const int DrivesCacheTtlMs = 10000;
 
         private static string BuildIconFailFile()
         {
@@ -4656,60 +4679,108 @@ namespace WinPanel
             catch { return null; }
         }
 
-        // Loads the persisted probe counts once; entries past their lifetime
-        // limit wake up dead, the rest wake up due (the new session's first
-        // render is their scheduled re-check).
+        // Loads the persisted probe counts once (double-checked under IconFailGate).
         private static void EnsureIconFailLoaded()
         {
             if (iconFailLoaded) return;
-            iconFailLoaded = true;
-            try
+            lock (IconFailGate)
             {
-                if (IconFailFile == null || !File.Exists(IconFailFile)) return;
-                foreach (string line in File.ReadAllLines(IconFailFile))
+                if (iconFailLoaded) return;
+                iconFailLoaded = true;
+                try
                 {
-                    int p1 = line.IndexOf('|');
-                    int p2 = p1 >= 0 ? line.IndexOf('|', p1 + 1) : -1;
-                    int probes;
-                    if (p2 < 0 || !int.TryParse(line.Substring(0, p1), out probes) || probes <= 0) continue;
-                    bool waitDrive = line[p1 + 1] == 'W';
-                    string path = line.Substring(p2 + 1);
-                    if (string.IsNullOrEmpty(path) || IconFailMemo.ContainsKey(path)) continue;
-                    var e = new IconFailEntry { Probes = probes, AttemptDue = true };
-                    int limit = PathDriveMissing(path) ? IconFailProbesNoDrive : IconFailProbesNoTarget;
-                    if (probes >= limit || (probes >= IconFailProbesNoTarget && !waitDrive))
+                    if (IconFailFile == null || !File.Exists(IconFailFile)) return;
+                    foreach (string line in File.ReadAllLines(IconFailFile))
                     {
-                        e.Dead = true;
-                        e.WaitDrive = waitDrive;
+                        int p1 = line.IndexOf('|');
+                        int p2 = p1 >= 0 ? line.IndexOf('|', p1 + 1) : -1;
+                        int probes;
+                        if (p2 < 0 || !int.TryParse(line.Substring(0, p1), out probes) || probes <= 0) continue;
+                        bool waitDrive = line[p1 + 1] == 'W';
+                        string path = line.Substring(p2 + 1);
+                        if (string.IsNullOrEmpty(path) || IconFailMemo.ContainsKey(path)) continue;
+                        var e = new IconFailEntry { Probes = probes, AttemptDue = true };
+                        int limit = PathDriveMissing(path) ? IconFailProbesNoDrive : IconFailProbesNoTarget;
+                        if (probes >= limit || (probes >= IconFailProbesNoTarget && !waitDrive))
+                        {
+                            e.Dead = true;
+                            e.WaitDrive = waitDrive;
+                        }
+                        IconFailMemo[path] = e;
+                        IconFailOrder.Enqueue(path);
                     }
-                    IconFailMemo[path] = e;
-                    IconFailOrder.Enqueue(path);
                 }
+                catch { }
             }
-            catch { }
         }
 
-        // Rewrites iconfail.txt from the memo (a handful of short lines,
-        // changed only on lifetime probe transitions). Best effort.
         private static void PersistIconFails()
         {
+            lock (IconFailSaveGate)
+            {
+                iconFailDirty = true;
+                if (iconFailSaveTimer == null)
+                    iconFailSaveTimer = new System.Threading.Timer(delegate { FlushPendingIconFails(); }, null, IconFailSaveDebounceMs, System.Threading.Timeout.Infinite);
+                else
+                    iconFailSaveTimer.Change(IconFailSaveDebounceMs, System.Threading.Timeout.Infinite);
+            }
+        }
+
+        internal static void FlushPendingIconFails()
+        {
+            bool dirty;
+            lock (IconFailSaveGate)
+            {
+                dirty = iconFailDirty;
+                iconFailDirty = false;
+                if (iconFailSaveTimer != null)
+                {
+                    try { iconFailSaveTimer.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite); } catch { }
+                }
+            }
+            if (!dirty) return;
+            PersistIconFailsNow();
+        }
+
+        // Rewrites iconfail.txt atomically from the memo. Best effort.
+        private static void PersistIconFailsNow()
+        {
+            string tmp = null;
             try
             {
                 if (IconFailFile == null) return;
-                var sb = new System.Text.StringBuilder();
-                lock (IconFailGate)
+                lock (IconFailFileGate)
                 {
-                    foreach (var kv in IconFailMemo)
-                        sb.Append(kv.Value.Probes).Append('|')
-                          .Append(kv.Value.WaitDrive ? 'W' : 'D').Append('|')
-                          .Append(kv.Key).Append("\r\n");
+                    var sb = new System.Text.StringBuilder();
+                    lock (IconFailGate)
+                    {
+                        foreach (var kv in IconFailMemo)
+                            sb.Append(kv.Value.Probes).Append('|')
+                              .Append(kv.Value.WaitDrive ? 'W' : 'D').Append('|')
+                              .Append(kv.Key).Append("\r\n");
+                    }
+                    tmp = IconFailFile + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
+                    File.WriteAllText(tmp, sb.ToString());
+                    if (File.Exists(IconFailFile))
+                    {
+                        try { File.Replace(tmp, IconFailFile, null); tmp = null; }
+                        catch { File.Copy(tmp, IconFailFile, true); }
+                    }
+                    else
+                    {
+                        File.Move(tmp, IconFailFile);
+                        tmp = null;
+                    }
                 }
-                string tmp = IconFailFile + ".tmp";
-                File.WriteAllText(tmp, sb.ToString());
-                if (File.Exists(IconFailFile)) File.Delete(IconFailFile);
-                File.Move(tmp, IconFailFile);
             }
             catch { }
+            finally
+            {
+                if (tmp != null)
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                }
+            }
         }
 
         // True while the path must NOT be re-extracted. An entry whose lazy
@@ -4837,7 +4908,18 @@ namespace WinPanel
                 if (path.StartsWith(@"\\", StringComparison.Ordinal)) return true;
                 if (path.Length < 2 || path[1] != ':') return false;
                 string letter = path.Substring(0, 2);
-                foreach (string d in Environment.GetLogicalDrives())
+                string[] drives;
+                int now = Environment.TickCount;
+                lock (DrivesGate)
+                {
+                    if (cachedDrives == null || unchecked(now - cachedDrivesAt) >= DrivesCacheTtlMs)
+                    {
+                        cachedDrives = Environment.GetLogicalDrives();
+                        cachedDrivesAt = now;
+                    }
+                    drives = cachedDrives;
+                }
+                foreach (string d in drives)
                     if (string.Equals(d.TrimEnd('\\'), letter, StringComparison.OrdinalIgnoreCase)) return false;
                 return true;
             }
@@ -4846,13 +4928,24 @@ namespace WinPanel
 
         internal static void ResetIconFailMemo()
         {
-            lock (IconFailGate)
+            lock (IconFailSaveGate)
             {
-                IconFailMemo.Clear();
-                IconFailOrder.Clear();
+                iconFailDirty = false;
+                if (iconFailSaveTimer != null)
+                {
+                    try { iconFailSaveTimer.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite); } catch { }
+                }
             }
-            try { if (IconFailFile != null && File.Exists(IconFailFile)) File.Delete(IconFailFile); } catch { }
-            iconFailLoaded = true;
+            lock (IconFailFileGate)
+            {
+                lock (IconFailGate)
+                {
+                    IconFailMemo.Clear();
+                    IconFailOrder.Clear();
+                    iconFailLoaded = true;
+                }
+                try { if (IconFailFile != null && File.Exists(IconFailFile)) File.Delete(IconFailFile); } catch { }
+            }
         }
 
         // The manual rebuild must refresh previews too: the session preview
@@ -4869,7 +4962,7 @@ namespace WinPanel
         // already in the session/disk cache and never extracts. Used by the
         // panel rebuild to render known icons synchronously instead of popping
         // them in from the extraction queue (the flicker on every move).
-        private static bool TryGetCachedIconForItem(ShortcutItem item, out Image img)
+        internal static bool TryGetCachedIconForItem(ShortcutItem item, out Image img)
         {
             img = null;
             try
@@ -4886,6 +4979,24 @@ namespace WinPanel
                     if (IconExtractor.TryGetCachedAny(item.CustomIconPath, out img)) return true;
                     if (FileExistsMemoized(item.CustomIconPath)) return false; // exists - the queue loads it
                 }
+                // Built-in virtual tiles are already rendered and cached in memory
+                // (checked before IconFailSleeps to match LoadIconForItem).
+                if (string.Equals(item.Path, StartMenuPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    img = GetStartMenuIcon();
+                    return img != null;
+                }
+                if (IsPowerTilePath(item.Path))
+                {
+                    img = GetPowerIcon(item.Path);
+                    return img != null;
+                }
+                string typeIcon = FileTypes.GetIconForPath(item.Path);
+                if (!string.IsNullOrEmpty(typeIcon))
+                {
+                    if (IconExtractor.TryGetCachedAny(typeIcon, out img)) return true;
+                    if (FileExistsMemoized(typeIcon)) return false; // exists - the queue loads it
+                }
                 // A remembered extraction failure answers synchronously with the
                 // same SystemIcons.Application fallback the chain would produce,
                 // without queueing anything.
@@ -4894,22 +5005,27 @@ namespace WinPanel
                     try { img = SystemIcons.Application.ToBitmap(); } catch { img = null; }
                     return img != null;
                 }
-                // Media previews and folder previews must NOT come from the icon
-                // cache: it still holds the pre-preview generic icon for that
-                // path, and serving it would freeze the tile on the generic icon
-                // forever. Media and folder items always go through
-                // LoadIconForItem (shell thumbnail pipeline). (Network paths are
-                // not probed here - their slow-source routing never uses this
-                // synchronous path anyway.) The built-in startmenu: tile too —
-                // an older build may have cached a failed-extraction icon for it.
-                if (IsMediaFile(item.Path) || item.IsFolder || IsFolderPathCached(item.Path) ||
-                    string.Equals(item.Path, StartMenuPath, StringComparison.OrdinalIgnoreCase) ||
-                    IsPowerTilePath(item.Path)) return false;
-                string typeIcon = FileTypes.GetIconForPath(item.Path);
-                if (!string.IsNullOrEmpty(typeIcon))
+                // Media and folder previews: serve directly from session memory when
+                // already extracted so tab switches stay instant with cold=0.
+                bool isMedia = IsMediaFile(item.Path);
+                bool isFolder = item.IsFolder || IsFolderPathCached(item.Path);
+                if (isMedia || isFolder)
                 {
-                    if (IconExtractor.TryGetCachedAny(typeIcon, out img)) return true;
-                    if (FileExistsMemoized(typeIcon)) return false; // exists - the queue loads it
+                    string p = item.Path;
+                    if (!string.IsNullOrEmpty(p))
+                    {
+                        string low = p.ToLowerInvariant();
+                        img = MediaThumbGet("mediathumb|" + low + "|256");
+                        if (img != null) return true;
+                        img = MediaThumbGet("mediathumb|" + low + "|96");
+                        if (img != null) return true;
+                        if (isFolder && !ShellItemApi.IsShellPath(p))
+                        {
+                            img = MediaThumbGet("foldershell|" + low);
+                            if (img != null) return true;
+                        }
+                    }
+                    return false;
                 }
                 return IconExtractor.TryGetCachedAuto(item.Path, true, out img);
             }
@@ -4987,12 +5103,41 @@ namespace WinPanel
             new System.Collections.Generic.Queue<System.Threading.WaitCallback>();
         private static System.Threading.Thread IconWorkerThread;
 
+        // Separate STA worker for slow sources (network shares, SMB .lnk targets,
+        // video decodes) so one stalled share or video never blocks local icons.
+        private static readonly object IconSlowWorkerGate = new object();
+        private static readonly System.Collections.Generic.Queue<System.Threading.WaitCallback> IconSlowWorkerQueue =
+            new System.Collections.Generic.Queue<System.Threading.WaitCallback>();
+        private static System.Threading.Thread IconSlowWorkerThread;
+
         [System.Runtime.InteropServices.DllImport("ole32.dll")]
         private static extern int CoInitialize(IntPtr pvReserved);
 
         internal static void RunIconWorker(System.Threading.WaitCallback job)
         {
+            RunIconWorker(job, false);
+        }
+
+        internal static void RunIconWorker(System.Threading.WaitCallback job, bool slow)
+        {
             if (job == null) return;
+            if (slow)
+            {
+                lock (IconSlowWorkerGate)
+                {
+                    IconSlowWorkerQueue.Enqueue(job);
+                    if (IconSlowWorkerThread == null)
+                    {
+                        IconSlowWorkerThread = new System.Threading.Thread(IconSlowWorkerLoop);
+                        IconSlowWorkerThread.IsBackground = true;
+                        IconSlowWorkerThread.Name = "IconWorkerSlow";
+                        IconSlowWorkerThread.SetApartmentState(System.Threading.ApartmentState.STA);
+                        IconSlowWorkerThread.Start();
+                    }
+                    System.Threading.Monitor.Pulse(IconSlowWorkerGate);
+                }
+                return;
+            }
             lock (IconWorkerGate)
             {
                 IconWorkerQueue.Enqueue(job);
@@ -5000,6 +5145,7 @@ namespace WinPanel
                 {
                     IconWorkerThread = new System.Threading.Thread(IconWorkerLoop);
                     IconWorkerThread.IsBackground = true;
+                    IconWorkerThread.Name = "IconWorkerFast";
                     IconWorkerThread.SetApartmentState(System.Threading.ApartmentState.STA);
                     IconWorkerThread.Start();
                 }
@@ -5017,6 +5163,21 @@ namespace WinPanel
                 {
                     while (IconWorkerQueue.Count == 0) System.Threading.Monitor.Wait(IconWorkerGate);
                     job = IconWorkerQueue.Dequeue();
+                }
+                try { job(null); } catch { }
+            }
+        }
+
+        private static void IconSlowWorkerLoop()
+        {
+            try { CoInitialize(IntPtr.Zero); } catch { }
+            while (true)
+            {
+                System.Threading.WaitCallback job;
+                lock (IconSlowWorkerGate)
+                {
+                    while (IconSlowWorkerQueue.Count == 0) System.Threading.Monitor.Wait(IconSlowWorkerGate);
+                    job = IconSlowWorkerQueue.Dequeue();
                 }
                 try { job(null); } catch { }
             }
@@ -5126,11 +5287,23 @@ namespace WinPanel
             return EndDeferWindowPos(hd);
         }
 
+        private void DispatchTileIcon(TileControl tile, ShortcutItem item)
+        {
+            if (iconQueueSuspended) EnqueueIconTask(() => LoadTileIcon(tile, item));
+            else LoadTileIcon(tile, item);
+        }
+
+        private void DispatchFolderChildIcon(TileControl tile, ShortcutItem child, int index)
+        {
+            if (iconQueueSuspended) EnqueueIconTask(() => LoadFolderChildIcon(tile, child, index));
+            else LoadFolderChildIcon(tile, child, index);
+        }
+
         private void LoadTileIcon(TileControl tile, ShortcutItem item)
         {
             if (tile.IsDisposed) return;
-            // Always extract on the STA worker thread. Even local disk or shell
-            // cache misses can block the UI thread long enough to cause stutter.
+            bool slow = item != null && (IsSlowIconSource(item) || IsVideoFile(item.Path));
+            // Always extract on an STA worker thread (slow/video on dedicated queue).
             RunIconWorker(delegate
             {
                 Image img = null;
@@ -5168,7 +5341,7 @@ namespace WinPanel
                     });
                 }
                 catch { if (img != null) try { img.Dispose(); } catch { } }
-            });
+            }, slow);
         }
 
         // The closed-folder icon is fetched from the shell once and cloned per use:
@@ -5210,8 +5383,8 @@ namespace WinPanel
         private void LoadFolderChildIcon(TileControl tile, ShortcutItem child, int index)
         {
             if (tile.IsDisposed || index >= tile.ChildIcons.Count) return;
-            // Always extract on the STA worker thread. Even local disk or shell
-            // cache misses can block the UI thread long enough to cause stutter.
+            bool slow = child != null && (IsSlowIconSource(child) || IsVideoFile(child.Path));
+            // Always extract on an STA worker thread (slow/video on dedicated queue).
             RunIconWorker(delegate
             {
                 Image bimg = null;
@@ -5268,7 +5441,7 @@ namespace WinPanel
                     });
                 }
                 catch { if (bimg != null) try { bimg.Dispose(); } catch { } }
-            });
+            }, slow);
         }
 
         // ---------- Item launching ----------
@@ -6781,16 +6954,18 @@ namespace WinPanel
         // whole Start Menu on every open. Tiles an earlier build saved into
         // the Start tab are removed here so no dead tile stays behind.
         // Runs from LoadTabs; a no-op once nothing matches.
-        private void RemoveLegacyAllAppsTiles()
+        private bool legacyMigrationsDone;
+
+        private bool RemoveLegacyAllAppsTiles()
         {
             try
             {
                 bool changed = false;
                 foreach (var t in records.Tabs)
                     changed |= StripLegacyAllAppsTiles(t.Items);
-                if (changed) records.Save(recordsPath);
+                return changed;
             }
-            catch (Exception ex) { AppLog.Write("RemoveLegacyAllAppsTiles", ex); }
+            catch (Exception ex) { AppLog.Write("RemoveLegacyAllAppsTiles", ex); return false; }
         }
 
         private static bool StripLegacyAllAppsTiles(List<ShortcutItem> items)
@@ -6812,10 +6987,22 @@ namespace WinPanel
 
         private void LoadTabs()
         {
-            EnsurePowerTiles();
-            RemoveLegacyAllAppsTiles();
-            RemoveLegacyUwpTiles();
+            bool loadChanged = EnsurePowerTiles();
+            if (!legacyMigrationsDone)
+            {
+                legacyMigrationsDone = true;
+                loadChanged |= RemoveLegacyAllAppsTiles();
+                loadChanged |= RemoveLegacyUwpTiles();
+            }
+            if (loadChanged) records.Save(recordsPath);
             try { if (panelSearchActive) HidePanelSearch(); } catch { }
+            this.SuspendLayout();
+            topPanel.SuspendLayout();
+            contentPanel.SuspendLayout();
+            tabBar.SuspendLayout();
+            rightPanel.SuspendLayout();
+            try
+            {
             if (panelSearchRow != null)
             {
                 try { topPanel.Controls.Remove(panelSearchRow); panelSearchRow.Dispose(); } catch { }
@@ -7323,6 +7510,15 @@ namespace WinPanel
             // Search metadata is collected once per item (at its add event) plus
             // one pass over already-existing items at startup - see WarmAllSearchMeta.
             WarmAllSearchMeta(false);
+            }
+            finally
+            {
+                rightPanel.ResumeLayout(true);
+                tabBar.ResumeLayout(true);
+                contentPanel.ResumeLayout(true);
+                topPanel.ResumeLayout(true);
+                this.ResumeLayout(true);
+            }
         }
 
         private void ActivateTab(Button tabBtn, Dictionary<Button, Panel> layoutPanels, List<Button> buttons)
@@ -8607,7 +8803,7 @@ namespace WinPanel
                     if (IconExtractor.TryGetCachedAny(item.CustomIconPath, out cachedCustom))
                         tile.IconImage = cachedCustom;
                     else if (FileExistsMemoized(item.CustomIconPath))
-                        EnqueueIconTask(() => LoadTileIcon(tile, item));
+                        DispatchTileIcon(tile, item);
                 }
 
                 int maxIcons = item.Children != null ? Math.Min(9, item.Children.Count) : 0;
@@ -8620,7 +8816,7 @@ namespace WinPanel
                     if (TryGetCachedIconForItem(child, out cachedChild))
                         tile.ChildIcons[idx] = cachedChild;
                     else
-                        EnqueueIconTask(() => LoadFolderChildIcon(tile, child, idx));
+                        DispatchFolderChildIcon(tile, child, idx);
                 }
             }
             else
@@ -8632,7 +8828,7 @@ namespace WinPanel
                 }
                 else
                 {
-                    EnqueueIconTask(() => LoadTileIcon(tile, item));
+                    DispatchTileIcon(tile, item);
                 }
             }
 
@@ -9532,7 +9728,7 @@ namespace WinPanel
                     // custom icon is not lost if the original file is moved away.
                     item.CustomIconPath = ConsolidateFilePath(ofd.FileName);
                     records.Save(recordsPath);
-                    EnqueueIconTask(() => LoadTileIcon(tile, item));
+                    DispatchTileIcon(tile, item);
                 }
             }
         }
@@ -10164,21 +10360,25 @@ namespace WinPanel
                 {
                 var tile = new PopupTile(child, panelColor, hoverColor, textColor);
                 var t = tile;
-                EnqueuePopupIcon(delegate
+                Image cachedPopupIcon;
+                if (MainForm.TryGetCachedIconForItem(child, out cachedPopupIcon))
                 {
-                    if (t.IsDisposed || this.IsDisposed) return;
-                    if (MainForm.IsSlowIconSource(child))
+                    t.AssignIcon(cachedPopupIcon);
+                }
+                else
+                {
+                    var capturedChild = child;
+                    EnqueuePopupIcon(delegate
                     {
-                        // Network source: extract off the UI thread so an
-                        // unreachable share can not stall the popup.
-                        string cpath = child.Path;
-                        bool cgroup = child.IsFolder;
+                        if (t.IsDisposed || this.IsDisposed) return;
+                        bool slow = MainForm.IsSlowIconSource(capturedChild) || MainForm.IsVideoFile(capturedChild.Path);
+                        string cpath = capturedChild.Path;
+                        bool cgroup = capturedChild.IsFolder;
                         MainForm.RunIconWorker(delegate
                         {
                             Image img = null;
                             try
                             {
-                                // Worker thread: the directory probe is safe here.
                                 bool cfolder = cgroup || MainForm.IsFolderPathCached(cpath) ||
                                                Directory.Exists(cpath ?? "");
                                 img = MainForm.LoadMediaThumbnail(cpath, 256, cfolder);
@@ -10193,23 +10393,9 @@ namespace WinPanel
                                 this.BeginInvoke((MethodInvoker)delegate { t.AssignIcon(img); });
                             }
                             catch { if (img != null) try { img.Dispose(); } catch { } }
-                        });
-                        return;
-                    }
-                    try
-                    {
-                        // Photo/video/folder preview first, the generic icon as
-                        // fallback (local paths only - network took the worker
-                        // branch above).
-                        Image img2 = MainForm.LoadMediaThumbnail(child.Path, 256,
-                            child.IsFolder || MainForm.IsFolderPathCached(child.Path));
-                        if (img2 == null && (child.IsFolder || MainForm.IsFolderPathCached(child.Path)))
-                            img2 = MainForm.GetFolderIconImage();
-                        if (img2 == null) img2 = IconExtractor.GetIconAuto(child.Path, true);
-                        t.AssignIcon(img2);
-                    }
-                    catch { }
-                });
+                        }, slow);
+                    });
+                }
                 tile.Margin = new Padding(TileGap / 2);
                 AttachTileHandlers(tile, child);
                 tip.SetToolTip(tile, MainForm.BuildItemTooltipText(child, tile.IsLabelShownPartial()));
@@ -13993,8 +14179,16 @@ namespace WinPanel
                 // Startup crash: log it and let the user see what happened instead of
                 // a silent process exit.
                 AppLog.Write("Fatal startup exception", ex);
+                AppLog.Flush();
                 try { MessageBox.Show(Loc.S("Tilettes", "Плиточки") + ": " + ex.Message + "\n\n" + Loc.S("Details in log.txt", "Подробности в log.txt"), Loc.S("Tilettes", "Плиточки"), MessageBoxButtons.OK, MessageBoxIcon.Error); }
                 catch { }
+            }
+            finally
+            {
+                Records.FlushPendingSave();
+                SearchHistoryStore.FlushPendingSave();
+                MainForm.FlushPendingIconFails();
+                AppLog.Flush();
             }
         }
     }

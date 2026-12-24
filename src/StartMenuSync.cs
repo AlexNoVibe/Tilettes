@@ -117,22 +117,32 @@ namespace WinPanel
         {
             var roots = new List<Node>();
 
-            // One WScript.Shell COM instance serves every .lnk of this sync;
-            // BuildTree runs on a single background thread.
-            object sh = CreateShell();
+            // One WScript.Shell COM instance serves only the .lnk files that
+            // binary LinkInfo parsing cannot resolve; BuildTree runs on a single
+            // background thread and releases the RCW in finally.
+            object sh = null;
+            try
+            {
+                string userMenu = SafeFolder(Environment.SpecialFolder.StartMenu);
+                if (userMenu != null) roots.Add(MirrorFolder(userMenu, KeyUser, Loc.S("Start Menu (user)", "Пуск (пользователь)"), ref sh));
 
-            string userMenu = SafeFolder(Environment.SpecialFolder.StartMenu);
-            if (userMenu != null) roots.Add(MirrorFolder(userMenu, KeyUser, Loc.S("Start Menu (user)", "Пуск (пользователь)"), sh));
+                string localMenu = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) ?? "",
+                    "Microsoft", "Windows", "Start Menu");
+                if (!string.IsNullOrEmpty(localMenu) && Directory.Exists(localMenu) &&
+                    (userMenu == null || !string.Equals(localMenu, userMenu, StringComparison.OrdinalIgnoreCase)))
+                    roots.Add(MirrorFolder(localMenu, KeyLocal, Loc.S("Start Menu (local)", "Пуск (локальный)"), ref sh));
 
-            string localMenu = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) ?? "",
-                "Microsoft", "Windows", "Start Menu");
-            if (!string.IsNullOrEmpty(localMenu) && Directory.Exists(localMenu) &&
-                (userMenu == null || !string.Equals(localMenu, userMenu, StringComparison.OrdinalIgnoreCase)))
-                roots.Add(MirrorFolder(localMenu, KeyLocal, Loc.S("Start Menu (local)", "Пуск (локальный)"), sh));
-
-            string commonMenu = SafeFolder(Environment.SpecialFolder.CommonStartMenu);
-            if (commonMenu != null) roots.Add(MirrorFolder(commonMenu, KeyCommon, Loc.S("Start Menu (all users)", "Пуск (все пользователи)"), sh));
+                string commonMenu = SafeFolder(Environment.SpecialFolder.CommonStartMenu);
+                if (commonMenu != null) roots.Add(MirrorFolder(commonMenu, KeyCommon, Loc.S("Start Menu (all users)", "Пуск (все пользователи)"), ref sh));
+            }
+            finally
+            {
+                if (sh != null && System.Runtime.InteropServices.Marshal.IsComObject(sh))
+                {
+                    try { System.Runtime.InteropServices.Marshal.ReleaseComObject(sh); } catch { }
+                }
+            }
 
             roots.Add(BuildUwpFolder());
             return roots;
@@ -148,18 +158,18 @@ namespace WinPanel
             catch { return null; }
         }
 
-        private static Node MirrorFolder(string dir, string key, string displayName, object sh)
+        private static Node MirrorFolder(string dir, string key, string displayName, ref object sh)
         {
             var node = new Node();
             node.Name = displayName;
             node.Src = key;
             node.IsFolder = true;
-            try { FillChildren(node, dir, sh); }
+            try { FillChildren(node, dir, ref sh); }
             catch (Exception ex) { AppLog.Write("MirrorFolder " + dir, ex); }
             return node;
         }
 
-        private static void FillChildren(Node parent, string dir, object sh)
+        private static void FillChildren(Node parent, string dir, ref object sh)
         {
             // Subdirectories
             try
@@ -188,7 +198,7 @@ namespace WinPanel
                             n.Src = "dir:" + sub.ToLowerInvariant();
                             n.IsFolder = true;
                             n.Path = sub;
-                            FillChildren(n, sub, sh);
+                            FillChildren(n, sub, ref sh);
                             parent.Children.Add(n);
                         }
                         catch (Exception ex) { AppLog.Write("FillChildren: subdir " + sub, ex); }
@@ -219,7 +229,7 @@ namespace WinPanel
                             // Only shortcuts are mirrored (a non-shortcut file in a
                             // Start Menu folder is not an app entry).
                             if (!file.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) continue;
-                            string target = ResolveShortcutTarget(sh, file);
+                            string target = ResolveShortcutTarget(ref sh, file);
                             // Dead link: the .lnk names a target that no longer exists.
                             // An empty or undetermined target stays: those are advertised
                             // and UWP shortcuts (shell:AppsFolder apps resolve TargetPath
@@ -279,21 +289,33 @@ namespace WinPanel
             catch { return null; }
         }
 
-        // .lnk target via the shared WScript.Shell instance (reflection, no
-        // dynamic). Returns "" when the target cannot be determined - COM
-        // unavailable, or an advertised / UWP shortcut (shell:AppsFolder apps
-        // resolve TargetPath to an empty string). The caller keeps such
-        // shortcuts: launching them still works. Non-shortcut paths never get
-        // here (the caller filters them out before).
-        private static string ResolveShortcutTarget(object sh, string path)
+        // Fast binary .lnk parse first (zero COM); falls back to a lazily created
+        // WScript.Shell instance and releases the shortcut RCW immediately.
+        private static string ResolveShortcutTarget(ref object sh, string path)
         {
             try
             {
                 if (!path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return "";
+                string fastTarget;
+                string cur = MainForm.ResolveLnkChain(path, out fastTarget);
+                if (!string.IsNullOrEmpty(fastTarget)) return fastTarget;
+                if (sh == null) sh = CreateShell();
                 if (sh == null) return "";
-                object sc = sh.GetType().InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, sh, new object[] { path });
-                object target = sc.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, sc, null);
-                return target as string;
+                object sc = null;
+                try
+                {
+                    sc = sh.GetType().InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, sh, new object[] { cur ?? path });
+                    if (sc == null) return "";
+                    object target = sc.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, sc, null);
+                    return target as string;
+                }
+                finally
+                {
+                    if (sc != null && System.Runtime.InteropServices.Marshal.IsComObject(sc))
+                    {
+                        try { System.Runtime.InteropServices.Marshal.ReleaseComObject(sc); } catch { }
+                    }
+                }
             }
             catch { return ""; }
         }
@@ -341,11 +363,9 @@ namespace WinPanel
                 if (changed)
                 {
                     records.Save(form.RecordsFilePath);
-                    // Re-read from disk and rebuild the UI; only then collect the
-                    // search metadata - the reload replaces every item object and
-                    // the metadata cache is keyed by item reference, so a warm
-                    // pass before it would be thrown away.
-                    form.OnDataExternallyChanged();
+                    // Records were already updated in memory — skip re-reading
+                    // records.xml from disk and keep warm search metadata alive.
+                    form.OnDataExternallyChanged(false);
                     form.WarmAllSearchMeta(true);
                 }
                 s.Save(form.SettingsFilePath);

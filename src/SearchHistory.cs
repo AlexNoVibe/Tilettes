@@ -26,7 +26,34 @@ namespace WinPanel
     {
         private static readonly object Gate = new object();
         private static List<SearchHistoryEntry> entries;
+        private static List<SearchHistoryEntry> boostIndexSource;
+        private static Dictionary<string, int> boostIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private static Dictionary<string, DateTime> lastUsedCache = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        private static readonly object SaveTimerGate = new object();
+        private static readonly object SaveFileGate = new object();
+        private static System.Threading.Timer pendingSaveTimer;
+        private static bool pendingSaveDirty;
+        private const int SaveDebounceMs = 250;
         private const int MaxEntries = 300;
+
+        private static string BoostKey(string query, string path)
+        {
+            return (query ?? "") + "\0" + (path ?? "");
+        }
+
+        // Must be called under lock (Gate).
+        private static void RebuildBoostIndex()
+        {
+            boostIndex.Clear();
+            boostIndexSource = entries;
+            if (entries == null) return;
+            foreach (var e in entries)
+            {
+                if (e == null || string.IsNullOrEmpty(e.Query) || string.IsNullOrEmpty(e.Path)) continue;
+                string k = BoostKey(e.Query, e.Path);
+                if (!boostIndex.ContainsKey(k)) boostIndex[k] = e.Count;
+            }
+        }
 
         private static string FilePath()
         {
@@ -56,7 +83,13 @@ namespace WinPanel
                         {
                             if (xr.MoveToContent() != XmlNodeType.Element || xr.Name != "ArrayOfSearchHistoryEntry")
                                 throw new XmlException("Invalid SearchHistory root element");
-                            if (xr.IsEmptyElement) { xr.Read(); return; }
+                            if (xr.IsEmptyElement)
+                            {
+                                xr.Read();
+                                RebuildBoostIndex();
+                                lastUsedCache.Clear();
+                                return;
+                            }
                             xr.ReadStartElement();
                             while (xr.NodeType == XmlNodeType.Element)
                             {
@@ -89,44 +122,106 @@ namespace WinPanel
                             xr.ReadEndElement();
                         }
                     }
+                    RebuildBoostIndex();
+                    lastUsedCache.Clear();
                 }
                 catch (Exception ex) { DataGuard.OnReadFailure(p, "SearchHistory.Load", ex); }
             }
         }
 
+        public static void SaveDebounced()
+        {
+            lock (SaveTimerGate)
+            {
+                pendingSaveDirty = true;
+                if (pendingSaveTimer == null)
+                    pendingSaveTimer = new System.Threading.Timer(delegate { FlushPendingSave(); }, null, SaveDebounceMs, System.Threading.Timeout.Infinite);
+                else
+                    pendingSaveTimer.Change(SaveDebounceMs, System.Threading.Timeout.Infinite);
+            }
+        }
+
+        public static void FlushPendingSave()
+        {
+            bool dirty;
+            lock (SaveTimerGate)
+            {
+                dirty = pendingSaveDirty;
+                pendingSaveDirty = false;
+                if (pendingSaveTimer != null)
+                {
+                    try { pendingSaveTimer.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite); } catch { }
+                }
+            }
+            if (dirty) Save();
+        }
+
         public static void Save()
         {
+            string tmp = null;
             try
             {
-                lock (Gate)
+                lock (SaveTimerGate)
                 {
-                    var ws = new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true };
-                    using (var fs = new FileStream(FilePath(), FileMode.Create, FileAccess.Write, FileShare.None))
-                    using (var w = XmlWriter.Create(fs, ws))
+                    pendingSaveDirty = false;
+                    if (pendingSaveTimer != null)
                     {
-                        w.WriteStartDocument();
-                        w.WriteStartElement("ArrayOfSearchHistoryEntry");
-                        if (entries != null)
+                        try { pendingSaveTimer.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite); } catch { }
+                    }
+                }
+                lock (SaveFileGate)
+                {
+                    string p = FilePath();
+                    string dir = Path.GetDirectoryName(p);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    tmp = p + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
+                    lock (Gate)
+                    {
+                        var ws = new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true };
+                        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                        using (var w = XmlWriter.Create(fs, ws))
                         {
-                            foreach (var e in entries)
+                            w.WriteStartDocument();
+                            w.WriteStartElement("ArrayOfSearchHistoryEntry");
+                            if (entries != null)
                             {
-                                if (e == null) continue;
-                                w.WriteStartElement("SearchHistoryEntry");
-                                if (e.Query != null) w.WriteElementString("Query", e.Query);
-                                if (e.Name != null) w.WriteElementString("Name", e.Name);
-                                if (e.Path != null) w.WriteElementString("Path", e.Path);
-                                w.WriteElementString("IsFolder", e.IsFolder ? "true" : "false");
-                                w.WriteElementString("Count", e.Count.ToString(CultureInfo.InvariantCulture));
-                                if (e.LastUsed != null) w.WriteElementString("LastUsed", e.LastUsed);
-                                w.WriteEndElement();
+                                foreach (var e in entries)
+                                {
+                                    if (e == null) continue;
+                                    w.WriteStartElement("SearchHistoryEntry");
+                                    if (e.Query != null) w.WriteElementString("Query", e.Query);
+                                    if (e.Name != null) w.WriteElementString("Name", e.Name);
+                                    if (e.Path != null) w.WriteElementString("Path", e.Path);
+                                    w.WriteElementString("IsFolder", e.IsFolder ? "true" : "false");
+                                    w.WriteElementString("Count", e.Count.ToString(CultureInfo.InvariantCulture));
+                                    if (e.LastUsed != null) w.WriteElementString("LastUsed", e.LastUsed);
+                                    w.WriteEndElement();
+                                }
                             }
+                            w.WriteEndElement();
+                            w.WriteEndDocument();
                         }
-                        w.WriteEndElement();
-                        w.WriteEndDocument();
+                    }
+                    if (File.Exists(p))
+                    {
+                        try { File.Replace(tmp, p, null); tmp = null; }
+                        catch { File.Copy(tmp, p, true); }
+                    }
+                    else
+                    {
+                        File.Move(tmp, p);
+                        tmp = null;
                     }
                 }
             }
             catch (Exception ex) { AppLog.Write("SearchHistory.Save", ex); }
+            finally
+            {
+                if (tmp != null)
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                }
+            }
         }
 
         // Records a "query -> opened item" pair (UI thread only).
@@ -156,9 +251,19 @@ namespace WinPanel
                         entries.Add(hit);
                     }
                     hit.Count++;
-                    hit.LastUsed = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                    DateTime now = DateTime.Now;
+                    hit.LastUsed = now.ToString("yyyy-MM-dd HH:mm:ss");
+                    lastUsedCache[hit.LastUsed] = now;
                     hit.Name = name;
-                    if (entries.Count > MaxEntries) entries.RemoveRange(0, entries.Count - MaxEntries);
+                    if (entries.Count > MaxEntries)
+                    {
+                        entries.RemoveRange(0, entries.Count - MaxEntries);
+                        RebuildBoostIndex();
+                    }
+                    else
+                    {
+                        boostIndex[BoostKey(hit.Query, hit.Path)] = hit.Count;
+                    }
                 }
             }
             catch (Exception ex) { AppLog.Write("SearchHistory.Record", ex); }
@@ -171,13 +276,27 @@ namespace WinPanel
             lock (Gate)
             {
                 if (entries == null) return res;
-                var scored = new List<KeyValuePair<double, SearchHistoryEntry>>();
+                DateTime now = DateTime.Now;
+                var scored = new List<KeyValuePair<double, SearchHistoryEntry>>(entries.Count);
                 foreach (var e in entries)
                 {
                     double ageDays = 1;
-                    DateTime t;
-                    if (!string.IsNullOrEmpty(e.LastUsed) && DateTime.TryParse(e.LastUsed, out t))
-                        ageDays = Math.Max(0.25, (DateTime.Now - t).TotalDays);
+                    string lu = e.LastUsed;
+                    if (!string.IsNullOrEmpty(lu))
+                    {
+                        DateTime t;
+                        if (!lastUsedCache.TryGetValue(lu, out t))
+                        {
+                            if (DateTime.TryParse(lu, out t))
+                            {
+                                if (lastUsedCache.Count > 1000) lastUsedCache.Clear();
+                                lastUsedCache[lu] = t;
+                            }
+                            else t = DateTime.MinValue;
+                        }
+                        if (t != DateTime.MinValue)
+                            ageDays = Math.Max(0.25, (now - t).TotalDays);
+                    }
                     scored.Add(new KeyValuePair<double, SearchHistoryEntry>(e.Count / ageDays, e));
                 }
                 scored.Sort(delegate(KeyValuePair<double, SearchHistoryEntry> a, KeyValuePair<double, SearchHistoryEntry> b)
@@ -198,13 +317,10 @@ namespace WinPanel
                 if (string.IsNullOrEmpty(queryLower) || string.IsNullOrEmpty(path)) return 0;
                 lock (Gate)
                 {
-                    if (entries == null) return 0;
-                    foreach (var e in entries)
-                    {
-                        if (string.Equals(e.Query, queryLower, StringComparison.OrdinalIgnoreCase) &&
-                            string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase))
-                            return Math.Min(e.Count, 5);
-                    }
+                    if (!ReferenceEquals(boostIndexSource, entries)) RebuildBoostIndex();
+                    int cnt;
+                    if (boostIndex.TryGetValue(BoostKey(queryLower, path), out cnt))
+                        return Math.Min(cnt, 5);
                 }
             }
             catch { }
@@ -233,6 +349,7 @@ namespace WinPanel
                             string.Equals(entries[i].Path, path, StringComparison.OrdinalIgnoreCase))
                         {
                             entries.RemoveAt(i);
+                            boostIndex.Remove(BoostKey(query, path));
                             removed = true;
                             break;
                         }
@@ -246,7 +363,7 @@ namespace WinPanel
 
         public static void Clear()
         {
-            lock (Gate) { entries = new List<SearchHistoryEntry>(); }
+            lock (Gate) { entries = new List<SearchHistoryEntry>(); boostIndexSource = entries; boostIndex.Clear(); lastUsedCache.Clear(); }
             Save();
         }
     }

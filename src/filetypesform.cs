@@ -27,7 +27,8 @@ namespace WinPanel
         private Color hoverColor;
         private Color textColor;
         private Color dimColor;
-        private readonly Dictionary<string, Image> previewCache = new Dictionary<string, Image>();
+        private readonly Dictionary<string, Image> previewCache = new Dictionary<string, Image>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> previewLoading = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public FileTypesForm(Mode mode, string filePath)
         {
@@ -233,10 +234,48 @@ namespace WinPanel
             if (string.IsNullOrEmpty(path)) return null;
             Image cached;
             if (previewCache.TryGetValue(path, out cached)) return cached;
-            Image img = null;
-            try { if (File.Exists(path)) img = IconExtractor.LoadAny(path); } catch { }
-            previewCache[path] = img;
-            return img;
+            lock (previewLoading)
+            {
+                if (!previewLoading.Add(path)) return null;
+            }
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                Image img = null;
+                bool handedOff = false;
+                try
+                {
+                    try { if (File.Exists(path)) img = IconExtractor.LoadAny(path); } catch { }
+                    if (this.IsDisposed || list == null || list.IsDisposed || !this.IsHandleCreated) return;
+                    this.BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (this.IsDisposed || list == null || list.IsDisposed)
+                        {
+                            if (img != null) img.Dispose();
+                            lock (previewLoading) { previewLoading.Remove(path); }
+                            return;
+                        }
+                        lock (previewLoading) { previewLoading.Remove(path); }
+                        Image old;
+                        if (previewCache.TryGetValue(path, out old) && old != null)
+                        {
+                            try { old.Dispose(); } catch { }
+                        }
+                        previewCache[path] = img;
+                        list.Invalidate();
+                    });
+                    handedOff = true;
+                }
+                catch { }
+                finally
+                {
+                    if (!handedOff)
+                    {
+                        lock (previewLoading) { previewLoading.Remove(path); }
+                        if (img != null) try { img.Dispose(); } catch { }
+                    }
+                }
+            });
+            return null;
         }
 
         private FileTypeRule FindInWork(string ext)

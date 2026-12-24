@@ -28,6 +28,8 @@ namespace WinPanel
 
         private static readonly object Gate = new object();
         private static readonly Dictionary<ShortcutItem, MetaEntry> cache = new Dictionary<ShortcutItem, MetaEntry>();
+        private static readonly Queue<ShortcutItem> cacheOrder = new Queue<ShortcutItem>();
+        private const int CacheCap = 8192;
 
         public static void Invalidate(ShortcutItem item)
         {
@@ -170,12 +172,14 @@ namespace WinPanel
             entry.MaskA = a;
             entry.MaskB = b;
 
-            // Soft cap: "Past search" rows are fresh objects, so their entries would
-            // accumulate forever. 800 entries is far beyond any realistic panel.
+            // Soft cap with FIFO eviction: "Past search" rows are fresh objects,
+            // so evicting the oldest entries keeps the hot panel working set intact.
             lock (Gate)
             {
-                if (cache.Count > 800) cache.Clear();
+                if (!cache.ContainsKey(it)) cacheOrder.Enqueue(it);
                 cache[it] = entry;
+                while (cache.Count > CacheCap && cacheOrder.Count > 0)
+                    cache.Remove(cacheOrder.Dequeue());
             }
             return entry;
         }

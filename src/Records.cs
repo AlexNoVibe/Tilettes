@@ -141,33 +141,116 @@ namespace WinPanel
             return r;
         }
 
+        private static readonly object SaveTimerGate = new object();
+        private static readonly object SaveFileGate = new object();
+        private static System.Threading.Timer pendingSaveTimer;
+        private static string pendingSavePath;
+        private static Records pendingSaveInstance;
+        private const int SaveDebounceMs = 250;
+
+        public void SaveDebounced(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            lock (SaveTimerGate)
+            {
+                pendingSavePath = path;
+                pendingSaveInstance = this;
+                if (pendingSaveTimer == null)
+                    pendingSaveTimer = new System.Threading.Timer(SaveTimerCallback, null, SaveDebounceMs, System.Threading.Timeout.Infinite);
+                else
+                    pendingSaveTimer.Change(SaveDebounceMs, System.Threading.Timeout.Infinite);
+            }
+        }
+
+        private static void SaveTimerCallback(object state)
+        {
+            FlushPendingSave();
+        }
+
+        public static void FlushPendingSave()
+        {
+            string p;
+            Records inst;
+            lock (SaveTimerGate)
+            {
+                p = pendingSavePath;
+                inst = pendingSaveInstance;
+                pendingSavePath = null;
+                pendingSaveInstance = null;
+                if (pendingSaveTimer != null)
+                {
+                    try { pendingSaveTimer.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite); } catch { }
+                }
+            }
+            if (inst != null && !string.IsNullOrEmpty(p)) inst.Save(p);
+        }
+
         public void Save(string path)
         {
+            string tmp = null;
             try
             {
-                var ws = new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true };
-                using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
-                using (var w = XmlWriter.Create(fs, ws))
+                lock (SaveTimerGate)
                 {
-                    w.WriteStartDocument();
-                    w.WriteStartElement("Records");
-                    w.WriteStartElement("Tabs");
-                    if (Tabs != null)
+                    if (pendingSaveInstance == this && string.Equals(pendingSavePath, path, StringComparison.OrdinalIgnoreCase))
                     {
-                        foreach (var tab in Tabs)
+                        pendingSavePath = null;
+                        pendingSaveInstance = null;
+                        if (pendingSaveTimer != null)
                         {
-                            if (tab == null) continue;
-                            WriteTab(w, tab);
+                            try { pendingSaveTimer.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite); } catch { }
                         }
                     }
-                    w.WriteEndElement(); // Tabs
-                    w.WriteEndElement(); // Records
-                    w.WriteEndDocument();
+                }
+                lock (SaveFileGate)
+                {
+                    string dir = System.IO.Path.GetDirectoryName(path);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    tmp = path + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
+                    var ws = new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true };
+                    using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                    using (var w = XmlWriter.Create(fs, ws))
+                    {
+                        w.WriteStartDocument();
+                        w.WriteStartElement("Records");
+                        w.WriteStartElement("Tabs");
+                        if (Tabs != null)
+                        {
+                            foreach (var tab in Tabs)
+                            {
+                                if (tab == null) continue;
+                                WriteTab(w, tab);
+                            }
+                        }
+                        w.WriteEndElement(); // Tabs
+                        w.WriteEndElement(); // Records
+                        w.WriteEndDocument();
+                    }
+                    if (File.Exists(path))
+                    {
+                        try { File.Replace(tmp, path, null); tmp = null; }
+                        catch
+                        {
+                            File.Copy(tmp, path, true);
+                        }
+                    }
+                    else
+                    {
+                        File.Move(tmp, path);
+                        tmp = null;
+                    }
                 }
             }
             catch (Exception ex)
             {
                 AppLog.Write("Records.Save", ex);
+            }
+            finally
+            {
+                if (tmp != null)
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                }
             }
         }
 

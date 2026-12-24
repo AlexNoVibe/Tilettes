@@ -251,15 +251,14 @@ namespace WinPanel
         // and renames the file in place (same folder - no re-extraction, no
         // re-write). The stat this costs happens only here, on a miss, never on
         // regular hits.
-        private static Image DiskCacheGetMigrated(string path, bool large)
+        private static Image DiskCacheGetMigrated(string path, bool large, string file)
         {
-            string file = DiskCacheFile(path, large);
             Image img = DiskCacheGet(file);
             if (img != null || file == null) return img;
             try
             {
                 string legacy = LegacyDiskCacheFile(path, large);
-                if (legacy == null || !File.Exists(legacy)) return null;
+                if (legacy == null || string.Equals(legacy, file, StringComparison.OrdinalIgnoreCase) || !File.Exists(legacy)) return null;
                 Image old = DiskCacheGet(legacy);
                 if (old == null) return null;
                 try { File.Move(legacy, file); } catch { }
@@ -293,18 +292,32 @@ namespace WinPanel
             DiskCachePut(CacheFileForKey(key), img);
         }
 
+        [ThreadStatic]
+        private static System.Security.Cryptography.MD5 tlsMd5;
+        [ThreadStatic]
+        private static StringBuilder tlsHexSb;
+
         private static string CacheFileForKey(string key)
         {
             if (IconCacheDir == null || string.IsNullOrEmpty(key)) return null;
             try
             {
-                using (var md5 = System.Security.Cryptography.MD5.Create())
+                var md5 = tlsMd5;
+                if (md5 == null)
                 {
-                    var bytes = md5.ComputeHash(Encoding.UTF8.GetBytes(key));
-                    var sb = new StringBuilder(bytes.Length * 2);
-                    foreach (var b in bytes) sb.Append(b.ToString("x2"));
-                    return Path.Combine(IconCacheDir, sb + ".png");
+                    md5 = System.Security.Cryptography.MD5.Create();
+                    tlsMd5 = md5;
                 }
+                var bytes = md5.ComputeHash(Encoding.UTF8.GetBytes(key));
+                var sb = tlsHexSb;
+                if (sb == null)
+                {
+                    sb = new StringBuilder(bytes.Length * 2);
+                    tlsHexSb = sb;
+                }
+                else sb.Length = 0;
+                for (int i = 0; i < bytes.Length; i++) sb.Append(bytes[i].ToString("x2"));
+                return Path.Combine(IconCacheDir, sb.ToString() + ".png");
             }
             catch { return null; }
         }
@@ -354,7 +367,7 @@ namespace WinPanel
             Image hit = CacheGet(key);
             if (hit != null) return hit;
             string diskFile = DiskCacheFile(path, large);
-            Image img = DiskCacheGetMigrated(path, large);
+            Image img = DiskCacheGetMigrated(path, large, diskFile);
             if (img == null)
             {
                 img = ExtractIconAuto(path, large);
@@ -381,7 +394,8 @@ namespace WinPanel
                 Image hit = CacheGet(key);
                 if (hit != null) { img = hit; return true; }
                 if (IsNetworkPath(path)) return false; // never stat a share on the UI thread
-                img = DiskCacheGetMigrated(path, large);
+                string diskFile = DiskCacheFile(path, large);
+                img = DiskCacheGetMigrated(path, large, diskFile);
                 if (img == null) return false;
                 CachePut(key, img);
                 img = (Image)img.Clone();
