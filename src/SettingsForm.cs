@@ -276,6 +276,7 @@ namespace WinPanel
             // All settings rows live in a scrollable panel; Save/Cancel sit on a
             // fixed bottom bar, so they are reachable at any window height.
             scrollPanel = new NoJumpPanel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = bgColor };
+            scrollPanel.SuspendLayout();
             bottomBar = new Panel { Dock = DockStyle.Bottom, Height = 52, BackColor = panelColor };
             var titleBar = new Panel { Dock = DockStyle.Top, Height = 30, BackColor = panelColor };
             var titleLbl = new Label { Text = "Settings", ForeColor = textColor, AutoSize = true, Location = new Point(10, 7) };
@@ -1377,6 +1378,8 @@ namespace WinPanel
             numX.ValueChanged += (s2, e2) => UpdateLiveLabel();
             numY.ValueChanged += (s2, e2) => UpdateLiveLabel();
             scrollPanel.AutoScrollMargin = new Size(0, 14);
+            scrollPanel.ResumeLayout(false);
+            this.ResumeLayout(false);
             Loc.Walk(this);
             UpdateLiveLabel();
         }
@@ -1827,10 +1830,10 @@ namespace WinPanel
             };
             try
             {
-                var names = new System.Collections.Generic.List<string>();
-                foreach (var f in FontFamily.Families) names.Add(f.Name);
-                names.Sort(StringComparer.OrdinalIgnoreCase);
-                if (!names.Contains(family)) names.Insert(0, family);
+                string[] installed = Settings.GetInstalledFontNames();
+                var names = new System.Collections.Generic.List<string>(installed.Length + 1);
+                names.AddRange(installed);
+                if (!string.IsNullOrEmpty(family) && !names.Contains(family)) names.Insert(0, family);
                 combo.Items.AddRange(names.ToArray());
             }
             catch { }
@@ -1841,7 +1844,6 @@ namespace WinPanel
             scrollPanel.Controls.Add(numSize);
             scrollPanel.Controls.Add(colorBtn);
             scrollPanel.Controls.Add(combo);
-            this.ResumeLayout(false);
         }
 
         private string ColorValue(Button colorBtn, string original)
@@ -1884,8 +1886,9 @@ namespace WinPanel
         {
             base.OnPaint(e);
             using (var pen = new Pen(Color.FromArgb(120, textColor)))
+            using (var path = GetRoundedPath(new Rectangle(0, 0, Width - 1, Height - 1), 15))
             {
-                e.Graphics.DrawPath(pen, GetRoundedPath(new Rectangle(0, 0, Width - 1, Height - 1), 15));
+                e.Graphics.DrawPath(pen, path);
             }
         }
 

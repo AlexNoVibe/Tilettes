@@ -245,10 +245,9 @@ namespace WinPanel
                 }
             }
             string cur = lnkPath;
-            try { cur = MainForm.ResolveLnkChain(lnkPath); } catch { }
             string target = null;
-            try { target = MainForm.ParseLnkLocalBasePath(cur); } catch { }
-            if (allowRawScan && string.IsNullOrEmpty(target))
+            try { cur = MainForm.ResolveLnkChain(lnkPath, out target); } catch { }
+            if (allowRawScan && string.IsNullOrEmpty(target) && !string.IsNullOrEmpty(cur) && File.Exists(cur))
             {
                 try { target = MainForm.ScanUtf16AbsolutePath(File.ReadAllBytes(cur)); }
                 catch { }

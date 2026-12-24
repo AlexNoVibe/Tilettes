@@ -151,58 +151,75 @@ namespace WinPanel
                 }
                 if (string.IsNullOrEmpty(folderPath))
                 {
-                    object probe;
+                    object probe = null;
                     Guid iidProbe = IID_IShellItem;
-                    SHCreateItemFromParsingName("shell:AppsFolder", IntPtr.Zero, ref iidProbe, out probe);
+                    try
+                    {
+                        SHCreateItemFromParsingName("shell:AppsFolder", IntPtr.Zero, ref iidProbe, out probe);
+                    }
+                    finally
+                    {
+                        if (probe != null) { try { Marshal.ReleaseComObject(probe); } catch { } }
+                    }
                     folderPath = "shell:AppsFolder";
                 }
                 if (string.IsNullOrEmpty(folderPath)) return res;
 
-                object obj;
-                Guid iidItem = IID_IShellItem;
-                SHCreateItemFromParsingName(folderPath, IntPtr.Zero, ref iidItem, out obj);
-                var folder = (IShellItem)obj;
-
-                Guid bhid = BHID_EnumItems;
-                Guid iidEnum = new Guid("70629033-E363-4A28-A567-0DB78006E6D7");
-                IntPtr enumPtr;
-                if (folder.BindToHandler(IntPtr.Zero, ref bhid, ref iidEnum, out enumPtr) != 0) return res;
-                var enumItems = (IEnumShellItems)Marshal.GetObjectForIUnknown(enumPtr);
-                Marshal.Release(enumPtr);
-
-                for (; ; )
+                object obj = null;
+                IShellItem folder = null;
+                IEnumShellItems enumItems = null;
+                try
                 {
-                    IShellItem item;
-                    uint fetched;
-                    if (enumItems.Next(1, out item, out fetched) != 0 || fetched == 0) break;
-                    try
+                    Guid iidItem = IID_IShellItem;
+                    SHCreateItemFromParsingName(folderPath, IntPtr.Zero, ref iidItem, out obj);
+                    folder = obj as IShellItem;
+                    if (folder == null) return res;
+
+                    Guid bhid = BHID_EnumItems;
+                    Guid iidEnum = new Guid("70629033-E363-4A28-A567-0DB78006E6D7");
+                    IntPtr enumPtr;
+                    if (folder.BindToHandler(IntPtr.Zero, ref bhid, ref iidEnum, out enumPtr) != 0) return res;
+                    try { enumItems = (IEnumShellItems)Marshal.GetObjectForIUnknown(enumPtr); }
+                    finally { if (enumPtr != IntPtr.Zero) Marshal.Release(enumPtr); }
+
+                    for (; ; )
                     {
-                        IntPtr namePtr, parsePtr;
-                        string name = null, parsing = null;
-                        if (item.GetDisplayName(SIGDN_NORMALDISPLAY, out namePtr) == 0)
+                        IShellItem item;
+                        uint fetched;
+                        if (enumItems.Next(1, out item, out fetched) != 0 || fetched == 0) break;
+                        try
                         {
-                            name = Marshal.PtrToStringUni(namePtr);
-                            Marshal.FreeCoTaskMem(namePtr);
+                            IntPtr namePtr, parsePtr;
+                            string name = null, parsing = null;
+                            if (item.GetDisplayName(SIGDN_NORMALDISPLAY, out namePtr) == 0)
+                            {
+                                name = Marshal.PtrToStringUni(namePtr);
+                                Marshal.FreeCoTaskMem(namePtr);
+                            }
+                            if (item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, out parsePtr) == 0)
+                            {
+                                parsing = Marshal.PtrToStringUni(parsePtr);
+                                Marshal.FreeCoTaskMem(parsePtr);
+                            }
+                            if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(parsing))
+                            {
+                                var app = new UwpApp();
+                                app.Name = name;
+                                // Turn "shell:::{...}\X!App" into a launchable "shell:AppsFolder\X!App".
+                                int idx = parsing.LastIndexOf('\\');
+                                app.ParsingName = "shell:AppsFolder\\" + (idx >= 0 ? parsing.Substring(idx + 1) : parsing);
+                                res.Add(app);
+                            }
                         }
-                        if (item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, out parsePtr) == 0)
-                        {
-                            parsing = Marshal.PtrToStringUni(parsePtr);
-                            Marshal.FreeCoTaskMem(parsePtr);
-                        }
-                        if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(parsing))
-                        {
-                            var app = new UwpApp();
-                            app.Name = name;
-                            // Turn "shell:::{...}\X!App" into a launchable "shell:AppsFolder\X!App".
-                            int idx = parsing.LastIndexOf('\\');
-                            app.ParsingName = "shell:AppsFolder\\" + (idx >= 0 ? parsing.Substring(idx + 1) : parsing);
-                            res.Add(app);
-                        }
+                        catch { }
+                        finally { Marshal.ReleaseComObject(item); }
                     }
-                    catch { }
-                    finally { Marshal.ReleaseComObject(item); }
                 }
-                Marshal.ReleaseComObject(enumItems);
+                finally
+                {
+                    if (enumItems != null) { try { Marshal.ReleaseComObject(enumItems); } catch { } }
+                    if (folder != null) { try { Marshal.ReleaseComObject(folder); } catch { } }
+                }
             }
             catch (Exception ex) { AppLog.Write("EnumerateAppsFromShell", ex); }
             return res;
@@ -367,20 +384,22 @@ namespace WinPanel
 
         private static Bitmap ShellImage(string shellPath, int size, uint flags)
         {
+            IShellItemImageFactory factory = null;
+            IntPtr hbm = IntPtr.Zero;
             try
             {
                 if (string.IsNullOrEmpty(shellPath)) return null;
                 object obj;
                 Guid iid = IID_IShellItemImageFactory;
                 SHCreateItemFromParsingName(shellPath, IntPtr.Zero, ref iid, out obj);
-                var factory = (IShellItemImageFactory)obj;
-                IntPtr hbm;
+                factory = obj as IShellItemImageFactory;
+                if (factory == null) return null;
                 SIZE sz; sz.cx = size; sz.cy = size;
                 int hr = factory.GetImage(sz, flags, out hbm);
-                Marshal.ReleaseComObject(factory);
                 if (hr != 0 || hbm == IntPtr.Zero) return null;
                 Bitmap bmp = BitmapFromHbitmapWithAlpha(hbm);
                 DeleteObject(hbm);
+                hbm = IntPtr.Zero;
                 if (bmp == null) return null;
                 if ((flags & SIIGBF_ICONONLY) != 0)
                 {
@@ -394,6 +413,11 @@ namespace WinPanel
             {
                 AppLog.Write("ShellImage " + shellPath, ex);
                 return null;
+            }
+            finally
+            {
+                if (hbm != IntPtr.Zero) { try { DeleteObject(hbm); } catch { } }
+                if (factory != null) { try { Marshal.ReleaseComObject(factory); } catch { } }
             }
         }
 

@@ -203,164 +203,179 @@ namespace WinPanel
             }
 
             Guid riid = typeof(IShellFolder).GUID;
-            IShellFolder parentFolder;
+            IShellFolder parentFolder = null;
             IntPtr pidlChild;
-            if (SHBindToParent(pidl, ref riid, out parentFolder, out pidlChild) == 0)
+            try
             {
-                Guid iidContextMenu = typeof(IContextMenu).GUID;
-                IntPtr pCtxMenu;
-                parentFolder.GetUIObjectOf(handle, 1, new IntPtr[] { pidlChild }, ref iidContextMenu, IntPtr.Zero, out pCtxMenu);
-                if (pCtxMenu != IntPtr.Zero)
+                if (SHBindToParent(pidl, ref riid, out parentFolder, out pidlChild) == 0 && parentFolder != null)
                 {
-                    IContextMenu contextMenu = (IContextMenu)Marshal.GetTypedObjectForIUnknown(pCtxMenu, typeof(IContextMenu));
-                    IntPtr hMenu = CreatePopupMenu();
-
-                    contextMenu.QueryContextMenu(hMenu, 0, 1, 0x7FFF, CMF_NORMAL | CMF_EXPLORE);
-
-                    uint customIdStart = 0x8000;
-                    IntPtr marker = CreateMarkerBitmap();
-
-                    // Our items go on top so they are shown before the Explorer items.
-                    uint pos = 0;
-                    if (onOpenMiniExplorer != null)
-                        InsertCustomItem(hMenu, pos++, customIdStart + 9, Loc.S("Open in Mini Explorer"), marker);
-                    InsertCustomItem(hMenu, pos++, customIdStart + 7, Loc.S("Open containing folder"), marker);
-                    if (descriptionLabel != null && onEditDescription != null)
-                        InsertCustomItem(hMenu, pos++, customIdStart + 11, descriptionLabel, marker);
-                    if (editMode && canMoveOutOfFolder)
-                        InsertCustomItem(hMenu, pos++, customIdStart + 8, Loc.S("Move out of folder"), marker);
-                    InsertSeparator(hMenu, pos++);
-
-                    if (editMode)
+                    Guid iidContextMenu = typeof(IContextMenu).GUID;
+                    IntPtr pCtxMenu;
+                    parentFolder.GetUIObjectOf(handle, 1, new IntPtr[] { pidlChild }, ref iidContextMenu, IntPtr.Zero, out pCtxMenu);
+                    if (pCtxMenu != IntPtr.Zero)
                     {
-                        // Edit actions stay at the bottom, below the Explorer items.
-                        InsertSeparator(hMenu, (uint)GetMenuItemCount(hMenu));
-
-                        IntPtr sizeMenu = CreatePopupMenu();
-                        InsertCustomItem(sizeMenu, 0, customIdStart, "1 x 1", marker);
-                        InsertCustomItem(sizeMenu, 1, customIdStart + 1, "2 x 2", marker);
-                        InsertCustomItem(sizeMenu, 2, customIdStart + 2, "3 x 3", marker);
-                        InsertCustomItem(sizeMenu, 3, customIdStart + 3, "4 x 4", marker);
-                        InsertCustomItem(sizeMenu, 4, customIdStart + 13, "5 x 5", marker);
-                        InsertCustomItem(sizeMenu, 5, customIdStart + 14, "6 x 6", marker);
-
-                        MENUITEMINFO sizeItem = new MENUITEMINFO();
-                        sizeItem.cbSize = (uint)Marshal.SizeOf(typeof(MENUITEMINFO));
-                        sizeItem.fMask = MIIM_ID | MIIM_STRING | MIIM_FTYPE | MIIM_SUBMENU | MIIM_BITMAP;
-                        sizeItem.fType = MFT_STRING;
-                        sizeItem.wID = customIdStart + 10;
-                        sizeItem.dwTypeData = Loc.S("Size");
-                        sizeItem.hSubMenu = sizeMenu;
-                        sizeItem.hbmpItem = marker;
-                        InsertMenuItem(hMenu, (uint)GetMenuItemCount(hMenu), true, ref sizeItem);
-
-                        InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 4, Loc.S("Rename"), marker);
-                        InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 5, Loc.S("Change Icon"), marker);
-                        if (!string.IsNullOrEmpty(auraLabel) && onAura != null)
-                            InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 15, auraLabel, marker);
-                        InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 6, Loc.S("Remove from Panel"), marker);
-
-                        // "Move to tab": a submenu listing the other tabs.
-                        if (moveToTabs != null && moveToTabs.Length > 0 && onMoveToTab != null)
+                        IContextMenu contextMenu = null;
+                        IntPtr hMenu = IntPtr.Zero;
+                        IntPtr marker = IntPtr.Zero;
+                        try
                         {
-                            IntPtr moveMenu = CreatePopupMenu();
-                            for (int i = 0; i < moveToTabs.Length; i++)
-                                InsertCustomItem(moveMenu, (uint)i, customIdStart + 100 + (uint)i, moveToTabs[i], marker);
+                            try { contextMenu = (IContextMenu)Marshal.GetTypedObjectForIUnknown(pCtxMenu, typeof(IContextMenu)); }
+                            finally { Marshal.Release(pCtxMenu); }
+                            hMenu = CreatePopupMenu();
 
-                            MENUITEMINFO moveItem = new MENUITEMINFO();
-                            moveItem.cbSize = (uint)Marshal.SizeOf(typeof(MENUITEMINFO));
-                            moveItem.fMask = MIIM_ID | MIIM_STRING | MIIM_FTYPE | MIIM_SUBMENU | MIIM_BITMAP;
-                            moveItem.fType = MFT_STRING;
-                            moveItem.wID = customIdStart + 12;
-                            moveItem.dwTypeData = Loc.S("Move to tab", "Переместить на вкладку");
-                            moveItem.hSubMenu = moveMenu;
-                            moveItem.hbmpItem = marker;
-                            InsertMenuItem(hMenu, (uint)GetMenuItemCount(hMenu), true, ref moveItem);
-                        }
-                    }
+                            contextMenu.QueryContextMenu(hMenu, 0, 1, 0x7FFF, CMF_NORMAL | CMF_EXPLORE);
 
-                    if (onOpenShortcutLocation != null)
-                    {
-                        InsertSeparator(hMenu, (uint)GetMenuItemCount(hMenu));
-                        InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 16, Loc.S("Open shortcut location", "Открыть папку ярлыка"), marker);
-                    }
+                            uint customIdStart = 0x8000;
+                            marker = CreateMarkerBitmap();
 
-                    ContextMenuHook hook = new ContextMenuHook(handle, contextMenu);
-                    uint cmd = TrackPopupMenuEx(hMenu, TPM_RETURNCMD, x, y, handle, IntPtr.Zero);
-                    hook.Detach();
+                            // Our items go on top so they are shown before the Explorer items.
+                            uint pos = 0;
+                            if (onOpenMiniExplorer != null)
+                                InsertCustomItem(hMenu, pos++, customIdStart + 9, Loc.S("Open in Mini Explorer"), marker);
+                            InsertCustomItem(hMenu, pos++, customIdStart + 7, Loc.S("Open containing folder"), marker);
+                            if (descriptionLabel != null && onEditDescription != null)
+                                InsertCustomItem(hMenu, pos++, customIdStart + 11, descriptionLabel, marker);
+                            if (editMode && canMoveOutOfFolder)
+                                InsertCustomItem(hMenu, pos++, customIdStart + 8, Loc.S("Move out of folder"), marker);
+                            InsertSeparator(hMenu, pos++);
 
-                    if (marker != IntPtr.Zero) DeleteObject(marker);
-
-                    if (cmd >= 1 && cmd < customIdStart)
-                    {
-                        string verb = AutoStart.IsElevated() ? GetCommandVerb(contextMenu, cmd - 1) : null;
-                        if (string.Equals(verb, "runas", StringComparison.OrdinalIgnoreCase))
-                        {
-                            MainForm.LaunchAsAdmin(path);
-                        }
-                        else if (string.Equals(verb, "open", StringComparison.OrdinalIgnoreCase))
-                        {
-                            MainForm.LaunchItem(path);
-                        }
-                        else
-                        {
-                            CMINVOKECOMMANDINFO ici = new CMINVOKECOMMANDINFO();
-                            ici.cbSize = Marshal.SizeOf(ici);
-                            ici.hwnd = handle;
-                            ici.lpVerb = (IntPtr)(cmd - 1);
-                            ici.nShow = 1; // SW_SHOWNORMAL
-                            // Explorer's "Open" and friends launch with the item's
-                            // folder as the working directory; pass it explicitly,
-                            // otherwise the child inherits Tilettes' own and a .bat
-                            // loses the files next to it. ANSI-only: the invoke
-                            // info carries no wide directory, so a folder whose
-                            // name does not survive the system ANSI codepage keeps
-                            // the previous behavior (the field stays null).
-                            IntPtr dirPtr = IntPtr.Zero;
-                            try
+                            if (editMode)
                             {
-                                string dir = System.IO.Path.GetDirectoryName(path);
-                                if (!string.IsNullOrEmpty(dir) && System.IO.Directory.Exists(dir))
+                                // Edit actions stay at the bottom, below the Explorer items.
+                                InsertSeparator(hMenu, (uint)GetMenuItemCount(hMenu));
+
+                                IntPtr sizeMenu = CreatePopupMenu();
+                                InsertCustomItem(sizeMenu, 0, customIdStart, "1 x 1", marker);
+                                InsertCustomItem(sizeMenu, 1, customIdStart + 1, "2 x 2", marker);
+                                InsertCustomItem(sizeMenu, 2, customIdStart + 2, "3 x 3", marker);
+                                InsertCustomItem(sizeMenu, 3, customIdStart + 3, "4 x 4", marker);
+                                InsertCustomItem(sizeMenu, 4, customIdStart + 13, "5 x 5", marker);
+                                InsertCustomItem(sizeMenu, 5, customIdStart + 14, "6 x 6", marker);
+
+                                MENUITEMINFO sizeItem = new MENUITEMINFO();
+                                sizeItem.cbSize = (uint)Marshal.SizeOf(typeof(MENUITEMINFO));
+                                sizeItem.fMask = MIIM_ID | MIIM_STRING | MIIM_FTYPE | MIIM_SUBMENU | MIIM_BITMAP;
+                                sizeItem.fType = MFT_STRING;
+                                sizeItem.wID = customIdStart + 10;
+                                sizeItem.dwTypeData = Loc.S("Size");
+                                sizeItem.hSubMenu = sizeMenu;
+                                sizeItem.hbmpItem = marker;
+                                InsertMenuItem(hMenu, (uint)GetMenuItemCount(hMenu), true, ref sizeItem);
+
+                                InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 4, Loc.S("Rename"), marker);
+                                InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 5, Loc.S("Change Icon"), marker);
+                                if (!string.IsNullOrEmpty(auraLabel) && onAura != null)
+                                    InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 15, auraLabel, marker);
+                                InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 6, Loc.S("Remove from Panel"), marker);
+
+                                // "Move to tab": a submenu listing the other tabs.
+                                if (moveToTabs != null && moveToTabs.Length > 0 && onMoveToTab != null)
                                 {
-                                    byte[] ansi = Encoding.Default.GetBytes(dir);
-                                    if (Encoding.Default.GetString(ansi) == dir)
-                                    {
-                                        dirPtr = Marshal.StringToHGlobalAnsi(dir);
-                                        ici.lpDirectory = dirPtr;
-                                    }
+                                    IntPtr moveMenu = CreatePopupMenu();
+                                    for (int i = 0; i < moveToTabs.Length; i++)
+                                        InsertCustomItem(moveMenu, (uint)i, customIdStart + 100 + (uint)i, moveToTabs[i], marker);
+
+                                    MENUITEMINFO moveItem = new MENUITEMINFO();
+                                    moveItem.cbSize = (uint)Marshal.SizeOf(typeof(MENUITEMINFO));
+                                    moveItem.fMask = MIIM_ID | MIIM_STRING | MIIM_FTYPE | MIIM_SUBMENU | MIIM_BITMAP;
+                                    moveItem.fType = MFT_STRING;
+                                    moveItem.wID = customIdStart + 12;
+                                    moveItem.dwTypeData = Loc.S("Move to tab", "Переместить на вкладку");
+                                    moveItem.hSubMenu = moveMenu;
+                                    moveItem.hbmpItem = marker;
+                                    InsertMenuItem(hMenu, (uint)GetMenuItemCount(hMenu), true, ref moveItem);
                                 }
                             }
-                            catch { }
-                            try { contextMenu.InvokeCommand(ref ici); }
-                            finally { if (dirPtr != IntPtr.Zero) Marshal.FreeHGlobal(dirPtr); }
+
+                            if (onOpenShortcutLocation != null)
+                            {
+                                InsertSeparator(hMenu, (uint)GetMenuItemCount(hMenu));
+                                InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 16, Loc.S("Open shortcut location", "Открыть папку ярлыка"), marker);
+                            }
+
+                            ContextMenuHook hook = new ContextMenuHook(handle, contextMenu);
+                            uint cmd;
+                            try { cmd = TrackPopupMenuEx(hMenu, TPM_RETURNCMD, x, y, handle, IntPtr.Zero); }
+                            finally { hook.Detach(); }
+
+                            if (cmd >= 1 && cmd < customIdStart)
+                            {
+                                string verb = AutoStart.IsElevated() ? GetCommandVerb(contextMenu, cmd - 1) : null;
+                                if (string.Equals(verb, "runas", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    MainForm.LaunchAsAdmin(path);
+                                }
+                                else if (string.Equals(verb, "open", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    MainForm.LaunchItem(path);
+                                }
+                                else
+                                {
+                                    CMINVOKECOMMANDINFO ici = new CMINVOKECOMMANDINFO();
+                                    ici.cbSize = Marshal.SizeOf(ici);
+                                    ici.hwnd = handle;
+                                    ici.lpVerb = (IntPtr)(cmd - 1);
+                                    ici.nShow = 1; // SW_SHOWNORMAL
+                                    // Explorer's "Open" and friends launch with the item's
+                                    // folder as the working directory; pass it explicitly,
+                                    // otherwise the child inherits Tilettes' own and a .bat
+                                    // loses the files next to it. ANSI-only: the invoke
+                                    // info carries no wide directory, so a folder whose
+                                    // name does not survive the system ANSI codepage keeps
+                                    // the previous behavior (the field stays null).
+                                    IntPtr dirPtr = IntPtr.Zero;
+                                    try
+                                    {
+                                        string dir = System.IO.Path.GetDirectoryName(path);
+                                        if (!string.IsNullOrEmpty(dir) && System.IO.Directory.Exists(dir))
+                                        {
+                                            byte[] ansi = Encoding.Default.GetBytes(dir);
+                                            if (Encoding.Default.GetString(ansi) == dir)
+                                            {
+                                                dirPtr = Marshal.StringToHGlobalAnsi(dir);
+                                                ici.lpDirectory = dirPtr;
+                                            }
+                                        }
+                                    }
+                                    catch { }
+                                    try { contextMenu.InvokeCommand(ref ici); }
+                                    finally { if (dirPtr != IntPtr.Zero) Marshal.FreeHGlobal(dirPtr); }
+                                }
+                            }
+                            else if (cmd == customIdStart + 7) { if (onOpenContainingFolder != null) onOpenContainingFolder(); }
+                            else if (cmd == customIdStart + 16) { if (onOpenShortcutLocation != null) onOpenShortcutLocation(); }
+                            else if (cmd == customIdStart + 8) { if (onMoveOutOfFolder != null) onMoveOutOfFolder(); }
+                            else if (cmd == customIdStart + 9) { if (onOpenMiniExplorer != null) onOpenMiniExplorer(); }
+                            else if (cmd == customIdStart) { if (onSize1 != null) onSize1(); }
+                            else if (cmd == customIdStart + 1) { if (onSize2 != null) onSize2(); }
+                            else if (cmd == customIdStart + 2) { if (onSize3 != null) onSize3(); }
+                            else if (cmd == customIdStart + 3) { if (onSize4 != null) onSize4(); }
+                            else if (cmd == customIdStart + 4) { if (onRename != null) onRename(); }
+                            else if (cmd == customIdStart + 5) { if (onChangeIcon != null) onChangeIcon(); }
+                            else if (cmd == customIdStart + 6) { if (onRemove != null) onRemove(); }
+                            else if (cmd == customIdStart + 11) { if (onEditDescription != null) onEditDescription(); }
+                            else if (cmd == customIdStart + 13) { if (onSize5 != null) onSize5(); }
+                            else if (cmd == customIdStart + 14) { if (onSize6 != null) onSize6(); }
+                            else if (cmd == customIdStart + 15) { if (onAura != null) onAura(); }
+                            else if (cmd >= customIdStart + 100 && cmd < customIdStart + 100 + 64)
+                            {
+                                if (onMoveToTab != null) onMoveToTab((int)(cmd - (customIdStart + 100)));
+                            }
+                        }
+                        finally
+                        {
+                            if (hMenu != IntPtr.Zero) DestroyMenu(hMenu);
+                            if (marker != IntPtr.Zero) DeleteObject(marker);
+                            if (contextMenu != null) Marshal.ReleaseComObject(contextMenu);
                         }
                     }
-                    else if (cmd == customIdStart + 7) { if (onOpenContainingFolder != null) onOpenContainingFolder(); }
-                    else if (cmd == customIdStart + 16) { if (onOpenShortcutLocation != null) onOpenShortcutLocation(); }
-                    else if (cmd == customIdStart + 8) { if (onMoveOutOfFolder != null) onMoveOutOfFolder(); }
-                    else if (cmd == customIdStart + 9) { if (onOpenMiniExplorer != null) onOpenMiniExplorer(); }
-                    else if (cmd == customIdStart) { if (onSize1 != null) onSize1(); }
-                    else if (cmd == customIdStart + 1) { if (onSize2 != null) onSize2(); }
-                    else if (cmd == customIdStart + 2) { if (onSize3 != null) onSize3(); }
-                    else if (cmd == customIdStart + 3) { if (onSize4 != null) onSize4(); }
-                    else if (cmd == customIdStart + 4) { if (onRename != null) onRename(); }
-                    else if (cmd == customIdStart + 5) { if (onChangeIcon != null) onChangeIcon(); }
-                    else if (cmd == customIdStart + 6) { if (onRemove != null) onRemove(); }
-                    else if (cmd == customIdStart + 11) { if (onEditDescription != null) onEditDescription(); }
-                    else if (cmd == customIdStart + 13) { if (onSize5 != null) onSize5(); }
-                    else if (cmd == customIdStart + 14) { if (onSize6 != null) onSize6(); }
-                    else if (cmd == customIdStart + 15) { if (onAura != null) onAura(); }
-                    else if (cmd >= customIdStart + 100 && cmd < customIdStart + 100 + 64)
-                    {
-                        if (onMoveToTab != null) onMoveToTab((int)(cmd - (customIdStart + 100)));
-                    }
-
-                    DestroyMenu(hMenu);
-                    Marshal.ReleaseComObject(contextMenu);
                 }
-                Marshal.ReleaseComObject(parentFolder);
             }
-            CoTaskMemFree(pidl);
+            finally
+            {
+                if (parentFolder != null) Marshal.ReleaseComObject(parentFolder);
+                if (pidl != IntPtr.Zero) CoTaskMemFree(pidl);
+            }
         }
 
         private static string GetCommandVerb(IContextMenu contextMenu, uint offset)

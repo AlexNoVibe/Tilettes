@@ -127,14 +127,14 @@ namespace WinPanel.Tests
                 string ftPath = Path.Combine(migDir, "filetypes.xml");
                 string bmPath = Path.Combine(migDir, "bookmarks.xml");
 
-                // 1. First run: seeds InstallDir without rewriting data files.
+                // 1. First run: seeds InstallDir in [Meta] without rewriting data files.
                 FolderMigration.RebaseIfNeeded();
-                string saved = new IniFile(iniPath).Read("InstallDir");
+                string saved = new IniFile(iniPath).Read("InstallDir", "Meta");
                 Runner.CheckEq("FolderMigration: first run stores InstallDir",
                     migDir + "\\", saved);
 
                 // 2. Moved folder with mixed-case old paths + external path + '$' in new path.
-                new IniFile(iniPath).Write("InstallDir", @"D:\OldTilettes\");
+                new IniFile(iniPath).Write("InstallDir", @"D:\OldTilettes\", "Meta");
                 File.WriteAllText(recPath,
                     "<R><I>D:\\OldTilettes\\ico\\a.png</I><I>d:\\oldtilettes\\ico\\b.png</I><E>C:\\Program Files\\App\\app.exe</E></R>",
                     Encoding.UTF8);
@@ -162,7 +162,7 @@ namespace WinPanel.Tests
                     bmAfter.IndexOf(migDir + "\\docs", StringComparison.Ordinal) >= 0,
                     bmAfter);
                 Runner.CheckEq("FolderMigration: updates InstallDir after move",
-                    migDir + "\\", new IniFile(iniPath).Read("InstallDir"));
+                    migDir + "\\", new IniFile(iniPath).Read("InstallDir", "Meta"));
             }
             finally
             {

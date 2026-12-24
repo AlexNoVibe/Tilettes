@@ -362,10 +362,10 @@ namespace WinPanel
         // previously enumerated on every MakeFont call (i.e. on every repaint).
         // The name->family map is built once per process.
         private static Dictionary<string, System.Drawing.FontFamily> fontFamilyCache;
+        private static string[] sortedFontNames;
 
-        private static System.Drawing.FontFamily FindFontFamily(string name)
+        private static Dictionary<string, System.Drawing.FontFamily> EnsureFontFamilyCache()
         {
-            if (string.IsNullOrWhiteSpace(name)) return null;
             if (fontFamilyCache == null)
             {
                 var map = new Dictionary<string, System.Drawing.FontFamily>(StringComparer.OrdinalIgnoreCase);
@@ -379,8 +379,27 @@ namespace WinPanel
                 catch { }
                 fontFamilyCache = map;
             }
+            return fontFamilyCache;
+        }
+
+        internal static string[] GetInstalledFontNames()
+        {
+            if (sortedFontNames == null)
+            {
+                var map = EnsureFontFamilyCache();
+                var names = new List<string>(map.Keys);
+                names.Sort(StringComparer.OrdinalIgnoreCase);
+                sortedFontNames = names.ToArray();
+            }
+            return sortedFontNames;
+        }
+
+        private static System.Drawing.FontFamily FindFontFamily(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return null;
+            var map = EnsureFontFamilyCache();
             System.Drawing.FontFamily fam;
-            return fontFamilyCache.TryGetValue(name.Trim(), out fam) ? fam : null;
+            return map.TryGetValue(name.Trim(), out fam) ? fam : null;
         }
 
         public static System.Drawing.Font MakeFont(string name, int size, System.Drawing.FontStyle style)

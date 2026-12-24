@@ -74,7 +74,8 @@ namespace WinPanel
             this.Paint += (s, e) =>
             {
                 using (var pen = new Pen(Color.FromArgb(120, textColor)))
-                    e.Graphics.DrawPath(pen, RoundRectPath(new Rectangle(0, 0, Width - 1, Height - 1), 15));
+                using (var path = RoundRectPath(new Rectangle(0, 0, Width - 1, Height - 1), 15))
+                    e.Graphics.DrawPath(pen, path);
             };
             this.Resize += (s, e) =>
             {

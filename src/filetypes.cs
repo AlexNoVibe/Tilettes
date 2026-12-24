@@ -26,7 +26,15 @@ namespace WinPanel
     {
         public const string DefaultFilePath = "filetypes.xml";
 
+        private class ParsedRule
+        {
+            public FileTypeRule Rule;
+            public string[] Extensions;
+            public string[] Masks;
+        }
+
         private static readonly List<FileTypeRule> rules = new List<FileTypeRule>();
+        private static readonly List<ParsedRule> parsedRules = new List<ParsedRule>();
         private static readonly Dictionary<string, Regex> wildcardCache = new Dictionary<string, Regex>();
 
         // ---------- pattern handling ----------
@@ -124,21 +132,29 @@ namespace WinPanel
                 FileTypeRule maskRule = null;
                 int maskLen = -1;
                 FileTypeRule extRule = null;
-                foreach (var r in rules)
+                for (int i = 0; i < parsedRules.Count; i++)
                 {
-                    foreach (var part in SplitPatterns(r.Extension))
+                    var pr = parsedRules[i];
+                    var masks = pr.Masks;
+                    if (masks != null)
                     {
-                        if (HasWildcard(part))
+                        for (int m = 0; m < masks.Length; m++)
                         {
+                            string part = masks[m];
                             if (part.Length > maskLen && WildcardMatch(fileName, part))
                             {
-                                maskRule = r;
+                                maskRule = pr.Rule;
                                 maskLen = part.Length;
                             }
                         }
-                        else if (string.Equals(part, ext, StringComparison.OrdinalIgnoreCase))
+                    }
+                    var exts = pr.Extensions;
+                    if (exts != null)
+                    {
+                        for (int x = 0; x < exts.Length; x++)
                         {
-                            extRule = r;
+                            if (string.Equals(exts[x], ext, StringComparison.OrdinalIgnoreCase))
+                                extRule = pr.Rule;
                         }
                     }
                 }
@@ -176,6 +192,7 @@ namespace WinPanel
         public static void ReplaceAll(List<FileTypeRule> newRules)
         {
             rules.Clear();
+            parsedRules.Clear();
             if (newRules == null) return;
             foreach (var r in newRules)
             {
@@ -183,6 +200,28 @@ namespace WinPanel
                 if (norm == null) continue;
                 r.Extension = norm;
                 rules.Add(r);
+
+                List<string> exts = null, masks = null;
+                foreach (var part in SplitPatterns(norm))
+                {
+                    if (HasWildcard(part))
+                    {
+                        if (masks == null) masks = new List<string>();
+                        masks.Add(part);
+                        GetWildcardRegex(part);
+                    }
+                    else
+                    {
+                        if (exts == null) exts = new List<string>();
+                        exts.Add(part);
+                    }
+                }
+                parsedRules.Add(new ParsedRule
+                {
+                    Rule = r,
+                    Extensions = exts == null ? null : exts.ToArray(),
+                    Masks = masks == null ? null : masks.ToArray()
+                });
             }
         }
 
@@ -201,6 +240,7 @@ namespace WinPanel
             catch (Exception ex)
             {
                 rules.Clear();
+                parsedRules.Clear();
                 DataGuard.OnReadFailure(path, "FileTypes.Load", ex);
                 return;
             }

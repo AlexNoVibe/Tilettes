@@ -70,14 +70,20 @@ namespace WinPanel
             }
         }
 
+        private static volatile int isElevatedCached = -1;
+
         public static bool IsElevated()
         {
+            int c = isElevatedCached;
+            if (c >= 0) return c == 1;
             try
             {
                 using (var id = System.Security.Principal.WindowsIdentity.GetCurrent())
                 {
                     var p = new System.Security.Principal.WindowsPrincipal(id);
-                    return p.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+                    bool elev = p.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+                    isElevatedCached = elev ? 1 : 0;
+                    return elev;
                 }
             }
             catch { return false; }

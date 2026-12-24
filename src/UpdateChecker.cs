@@ -91,8 +91,8 @@ namespace WinPanel
                 {
                     try { owner.BeginInvoke((Action)(() => ConfirmDialog.ShowInfo(owner,
                         Loc.S("Could not reach GitHub Releases - check the internet connection.", "Не удалось связаться с GitHub Releases — проверьте интернет.")))); } catch { }
-                    return;
                 }
+                return;
             }
 
             // All settings mutations and UI happen back on the UI thread.

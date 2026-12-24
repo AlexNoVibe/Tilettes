@@ -508,6 +508,7 @@ namespace WinPanel
             {
                 StopShell();
                 DisposeItemBuffer();
+                try { if (consoleOut != null && consoleOut.Font != null && !ReferenceEquals(consoleOut.Font, this.Font)) consoleOut.Font.Dispose(); } catch { }
                 try { boldFont.Dispose(); } catch { }
                 foreach (var b in iconCache.Values)
                 {
@@ -988,7 +989,12 @@ namespace WinPanel
                 float ns = Math.Max(6f, Math.Min(28f, cur + (e.Delta > 0 ? 1f : -1f)));
                 if (Math.Abs(ns - cur) < 0.05f) return;
                 settings.ConsoleFontSizeX10 = (int)Math.Round(ns * 10);
+                var prevConsoleFont = consoleOut.Font;
                 consoleOut.Font = ConsoleFont();
+                if (prevConsoleFont != null && !ReferenceEquals(prevConsoleFont, this.Font) && !ReferenceEquals(prevConsoleFont, consoleOut.Font))
+                {
+                    try { prevConsoleFont.Dispose(); } catch { }
+                }
                 SaveWindowState();
             }
             catch { }

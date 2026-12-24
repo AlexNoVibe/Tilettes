@@ -44,6 +44,63 @@ namespace WinPanel
         // box has text. State lives in Settings (persisted to settings.ini).
         private Panel panelSearchSettingsRow;
         private readonly Dictionary<Button, Action<int>> searchToggleRestylers = new Dictionary<Button, Action<int>>();
+        private bool ctrlWasDown;
+        private string cachedTabFontKey;
+        private Font cachedTabFont;
+        private Font cachedTabFontActive;
+        private Font uiBtnFont9Bold;
+        private Font uiBtnFont10;
+        private Font uiBtnFont11;
+        private Font uiBtnFont11Bold;
+        private Font uiBtnFont12Bold;
+        private int cachedSearchBoxFontSize = -1;
+        private Font cachedSearchBoxFont;
+
+        private void GetTabFonts(out Font regular, out Font active)
+        {
+            string key = (settings.FontTabsName ?? "") + "|" + settings.FontTabsSize;
+            if (cachedTabFont == null || cachedTabFontActive == null || !string.Equals(cachedTabFontKey, key, StringComparison.Ordinal))
+            {
+                if (cachedTabFont != null) { try { cachedTabFont.Dispose(); } catch { } }
+                if (cachedTabFontActive != null) { try { cachedTabFontActive.Dispose(); } catch { } }
+                cachedTabFont = Settings.MakeFont(settings.FontTabsName, settings.FontTabsSize);
+                cachedTabFontActive = Settings.MakeFont(settings.FontTabsName, settings.FontTabsSize, FontStyle.Bold);
+                cachedTabFontKey = key;
+            }
+            regular = cachedTabFont;
+            active = cachedTabFontActive;
+        }
+
+        private void EnsureChromeFonts()
+        {
+            if (uiBtnFont9Bold == null) uiBtnFont9Bold = new Font("Segoe UI", 9f, FontStyle.Bold);
+            if (uiBtnFont10 == null) uiBtnFont10 = new Font("Segoe UI", 10f);
+            if (uiBtnFont11 == null) uiBtnFont11 = new Font("Segoe UI", 11f);
+            if (uiBtnFont11Bold == null) uiBtnFont11Bold = new Font("Segoe UI", 11f, FontStyle.Bold);
+            if (uiBtnFont12Bold == null) uiBtnFont12Bold = new Font("Segoe UI", 12f, FontStyle.Bold);
+        }
+
+        internal static void ShowAndDisposeMenu(ContextMenu m, Control owner, Point location)
+        {
+            if (m == null) return;
+            try
+            {
+                m.Show(owner, location);
+            }
+            finally
+            {
+                if (owner != null && !owner.IsDisposed && owner.IsHandleCreated)
+                {
+                    try { owner.BeginInvoke((Action)(() => { try { m.Dispose(); } catch { } })); }
+                    catch { try { m.Dispose(); } catch { } }
+                }
+                else
+                {
+                    try { m.Dispose(); } catch { }
+                }
+            }
+        }
+
         private readonly Dictionary<Button, Func<int, string>> searchToggleLabels = new Dictionary<Button, Func<int, string>>();
         private readonly Dictionary<Button, int> searchToggleVariants = new Dictionary<Button, int>();
         private readonly Dictionary<Button, int> searchToggleDelay = new Dictionary<Button, int>();
@@ -493,7 +550,10 @@ namespace WinPanel
                 try
                 {
                     if (e.KeyCode == Keys.Escape && panelSearchActive) { ClearPanelSearch(); e.SuppressKeyPress = true; return; }
-                    if (e.KeyCode == Keys.ControlKey) InvalidateAllTiles(); // full-name preview while held
+                    if (e.KeyCode == Keys.ControlKey)
+                    {
+                        if (!ctrlWasDown) { ctrlWasDown = true; InvalidateAllTiles(); } // full-name preview while held
+                    }
                     if (e.Control && e.KeyCode == Keys.F)
                     {
                         if (panelSearchBox != null) { panelSearchBox.Focus(); panelSearchBox.SelectAll(); }
@@ -504,7 +564,22 @@ namespace WinPanel
             };
             this.KeyUp += (s, e) =>
             {
-                try { if (e.KeyCode == Keys.ControlKey) InvalidateAllTiles(); }
+                try
+                {
+                    if (e.KeyCode == Keys.ControlKey && ctrlWasDown)
+                    {
+                        ctrlWasDown = false;
+                        InvalidateAllTiles();
+                    }
+                }
+                catch { }
+            };
+            this.Deactivate += (s, e) =>
+            {
+                try
+                {
+                    if (ctrlWasDown) { ctrlWasDown = false; InvalidateAllTiles(); }
+                }
                 catch { }
             };
 
@@ -548,11 +623,29 @@ namespace WinPanel
                     try { UnhookWindowsHookEx(winKeyHook); } catch { }
                     winKeyHook = IntPtr.Zero;
                 }
+                if (startMouseHook != IntPtr.Zero)
+                {
+                    try { UnhookWindowsHookEx(startMouseHook); } catch { }
+                    startMouseHook = IntPtr.Zero;
+                }
+                if (folderIdleTimer != null)
+                {
+                    try { folderIdleTimer.Stop(); folderIdleTimer.Dispose(); } catch { }
+                    folderIdleTimer = null;
+                }
                 if (iconTimer != null)
                 {
                     iconTimer.Stop();
                     iconTimer.Dispose();
                 }
+                if (cachedTabFont != null) { try { cachedTabFont.Dispose(); } catch { } cachedTabFont = null; }
+                if (cachedTabFontActive != null) { try { cachedTabFontActive.Dispose(); } catch { } cachedTabFontActive = null; }
+                if (uiBtnFont9Bold != null) { try { uiBtnFont9Bold.Dispose(); } catch { } uiBtnFont9Bold = null; }
+                if (uiBtnFont10 != null) { try { uiBtnFont10.Dispose(); } catch { } uiBtnFont10 = null; }
+                if (uiBtnFont11 != null) { try { uiBtnFont11.Dispose(); } catch { } uiBtnFont11 = null; }
+                if (uiBtnFont11Bold != null) { try { uiBtnFont11Bold.Dispose(); } catch { } uiBtnFont11Bold = null; }
+                if (uiBtnFont12Bold != null) { try { uiBtnFont12Bold.Dispose(); } catch { } uiBtnFont12Bold = null; }
+                if (cachedSearchBoxFont != null) { try { cachedSearchBoxFont.Dispose(); } catch { } cachedSearchBoxFont = null; }
                 trayIcon.Visible = false;
                 trayIcon.Dispose();
                 if (appIcon != null) appIcon.Dispose();
@@ -687,12 +780,15 @@ namespace WinPanel
 
         private void UpdateWindowRegion()
         {
+            if (sizing) return;
             if (this.WindowState == FormWindowState.Maximized)
             {
+                var prevMax = this.Region;
                 this.Region = null;
+                if (prevMax != null) { try { prevMax.Dispose(); } catch { } }
                 lastRegionW = -1;
                 UpdateBorderOverlay();
-            try { if (topEdgeGrip != null && rightPanel != null) topEdgeGrip.Width = Math.Max(0, rightPanel.Left); } catch { }
+                try { if (topEdgeGrip != null && rightPanel != null) topEdgeGrip.Width = Math.Max(0, rightPanel.Left); } catch { }
                 return;
             }
             // Recreate the rounded region only when the size actually changed, so a
@@ -760,6 +856,7 @@ namespace WinPanel
         {
             public Color SkinBorder = Color.Gray;
             public int BorderSize = 2;
+            private int lastRegionW = -1, lastRegionH = -1, lastRegionBw = -1;
 
             public BorderOverlay()
             {
@@ -781,6 +878,10 @@ namespace WinPanel
             {
                 if (!IsHandleCreated) return;
                 int bw = Math.Max(1, BorderSize);
+                if (Width == lastRegionW && Height == lastRegionH && bw == lastRegionBw && this.Region != null) return;
+                lastRegionW = Width;
+                lastRegionH = Height;
+                lastRegionBw = bw;
                 using (var outer = GetRoundedRectPath(new Rectangle(0, 0, Width - 1, Height - 1), 15))
                 using (var inner = GetRoundedRectPath(new Rectangle(bw, bw, Math.Max(1, Width - 1 - 2 * bw), Math.Max(1, Height - 1 - 2 * bw)), 15))
                 {
@@ -992,7 +1093,13 @@ namespace WinPanel
                 if (!sizing)
                 {
                     sizing = true;
-                    try { this.Region = null; } catch { }
+                    try
+                    {
+                        var oldRegion = this.Region;
+                        this.Region = null;
+                        if (oldRegion != null) oldRegion.Dispose();
+                    }
+                    catch { }
                     lastRegionW = -1;
                 }
             }
@@ -1434,7 +1541,8 @@ namespace WinPanel
                 {
                     e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
                     int inset = bw / 2;
-                    e.Graphics.DrawPath(pen, GetRoundedRectPath(new Rectangle(inset, inset, Width - bw - 1, Height - bw - 1), 15));
+                    using (var borderPath = GetRoundedRectPath(new Rectangle(inset, inset, Width - bw - 1, Height - bw - 1), 15))
+                        e.Graphics.DrawPath(pen, borderPath);
                 }
             }
             catch { }
@@ -1837,7 +1945,7 @@ namespace WinPanel
             catch (Exception ex) { AppLog.Write("Desktop move: " + ex.Message); return false; }
             finally
             {
-                if (probe != null) { try { probe.ReleaseHandle(); } catch { } }
+                if (probe != null) { try { probe.DestroyHandle(); } catch { } }
             }
         }
 
@@ -2250,6 +2358,9 @@ namespace WinPanel
                 Visible = false
             };
             searchToggleRestylers.Clear();
+            searchToggleLabels.Clear();
+            searchToggleVariants.Clear();
+            searchToggleDelay.Clear();
 
             // Degradation ladders: metadata shrinks first, then descriptions,
             // then paths (folder icon), Start last (Windows-like glyph).
@@ -2580,7 +2691,7 @@ namespace WinPanel
             m.MenuItems.Add(Loc.S("Open containing folder"), (s2, e2) => RevealInExplorer(SearchResultRevealPath(it)));
             if (it != null && !it.IsFolder && !string.IsNullOrEmpty(it.Path) && it.Path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
                 m.MenuItems.Add(Loc.S("Open shortcut location", "Открыть папку ярлыка"), (s2, e2) => OpenShortcutLocation(it.Path));
-            m.Show(panelSearchList, location);
+            ShowAndDisposeMenu(m, panelSearchList, location);
         }
 
         // Right-click menu of a "Прошлый поиск" row (index into panelSearchPast):
@@ -2600,7 +2711,7 @@ namespace WinPanel
             m.MenuItems.Add(new MenuItem("-"));
             m.MenuItems.Add(Loc.S("Remove from past search", "Удалить из прошлого поиска"),
                 (s2, e2) => RemovePastSearchEntry(he));
-            m.Show(panelSearchList, location);
+            ShowAndDisposeMenu(m, panelSearchList, location);
         }
 
         // The path a search result refers to for "open the original folder": the
@@ -3522,41 +3633,45 @@ namespace WinPanel
         }
 
         private static Image startMenuIcon;
+        private static readonly object startMenuIconLock = new object();
         private static readonly Dictionary<string, Image> powerIcons = new Dictionary<string, Image>(StringComparer.OrdinalIgnoreCase);
 
         // The Start glyph: four rounded squares in the Windows accent blue, drawn
         // once and shared (crisp at any tile size, no shell resource to hunt for).
         internal static Image GetStartMenuIcon()
         {
-            if (startMenuIcon == null)
+            lock (startMenuIconLock)
             {
-                try
-                {
-                    int s = 128;
-                    var bmp = new Bitmap(s, s);
-                    using (var g = Graphics.FromImage(bmp))
-                    {
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        int q = s * 40 / 100;        // quadrant size
-                        int gap = (s - 2 * q) / 3;   // gap between and around
-                        using (var br = new SolidBrush(Color.FromArgb(0, 120, 215)))
-                        {
-                            g.FillRectangle(br, gap, gap, q, q);
-                            g.FillRectangle(br, s - gap - q, gap, q, q);
-                            g.FillRectangle(br, gap, s - gap - q, q, q);
-                            g.FillRectangle(br, s - gap - q, s - gap - q, q, q);
-                        }
-                    }
-                    startMenuIcon = bmp;
-                }
-                catch { }
                 if (startMenuIcon == null)
                 {
-                    try { startMenuIcon = SystemIcons.WinLogo.ToBitmap(); } catch { }
+                    try
+                    {
+                        int s = 128;
+                        var bmp = new Bitmap(s, s);
+                        using (var g = Graphics.FromImage(bmp))
+                        {
+                            g.SmoothingMode = SmoothingMode.AntiAlias;
+                            int q = s * 40 / 100;        // quadrant size
+                            int gap = (s - 2 * q) / 3;   // gap between and around
+                            using (var br = new SolidBrush(Color.FromArgb(0, 120, 215)))
+                            {
+                                g.FillRectangle(br, gap, gap, q, q);
+                                g.FillRectangle(br, s - gap - q, gap, q, q);
+                                g.FillRectangle(br, gap, s - gap - q, q, q);
+                                g.FillRectangle(br, s - gap - q, s - gap - q, q, q);
+                            }
+                        }
+                        startMenuIcon = bmp;
+                    }
+                    catch { }
+                    if (startMenuIcon == null)
+                    {
+                        try { startMenuIcon = SystemIcons.WinLogo.ToBitmap(); } catch { }
+                    }
                 }
+                try { return (Image)startMenuIcon.Clone(); }
+                catch { return SystemIcons.Application.ToBitmap(); }
             }
-            try { return (Image)startMenuIcon.Clone(); }
-            catch { return SystemIcons.Application.ToBitmap(); }
         }
 
         // The power-tile glyphs, drawn once and shared (the Start-glyph
@@ -4995,29 +5110,35 @@ namespace WinPanel
         // folder children would otherwise repeat the (slow) shell lookup per tile.
         // Shared with the folder popup tiles (which used to leak a shell Icon each).
         private static Image _closedFolderIcon;
+        private static readonly object _closedFolderIconLock = new object();
 
         internal static Image GetFolderIconImage()
         {
-            if (_closedFolderIcon == null)
+            lock (_closedFolderIconLock)
             {
+                if (_closedFolderIcon == null)
+                {
+                    try
+                    {
+                        using (var icon = ShellIcon.GetFolderIcon(ShellIcon.IconSize.Large, ShellIcon.FolderType.Closed))
+                        {
+                            _closedFolderIcon = icon != null ? icon.ToBitmap() : SystemIcons.WinLogo.ToBitmap();
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Write("GetFolderIconImage", ex);
+                        _closedFolderIcon = SystemIcons.WinLogo.ToBitmap();
+                    }
+                }
                 try
                 {
-                    var icon = ShellIcon.GetFolderIcon(ShellIcon.IconSize.Large, ShellIcon.FolderType.Closed);
-                    _closedFolderIcon = icon != null ? icon.ToBitmap() : SystemIcons.WinLogo.ToBitmap();
+                    return (Image)_closedFolderIcon.Clone();
                 }
-                catch (Exception ex)
+                catch
                 {
-                    AppLog.Write("GetFolderIconImage", ex);
-                    _closedFolderIcon = SystemIcons.WinLogo.ToBitmap();
+                    return SystemIcons.WinLogo.ToBitmap();
                 }
-            }
-            try
-            {
-                return (Image)_closedFolderIcon.Clone();
-            }
-            catch
-            {
-                return SystemIcons.WinLogo.ToBitmap();
             }
         }
 
@@ -5352,8 +5473,8 @@ namespace WinPanel
                     // shell COM layer — this dev box logs E_NOINTERFACE and
                     // REGDB_E_CLASSNOTREG from several shell classes — and the
                     // folder open must not depend on COM.
-                    path = ResolveLnkChain(path);
-                    string target = ParseLnkLocalBasePath(path);
+                    string target;
+                    path = ResolveLnkChain(path, out target);
                     if (!string.IsNullOrEmpty(target))
                     {
                         // File/app shortcut: NEVER misclassify it as a folder
@@ -5433,6 +5554,7 @@ namespace WinPanel
         // carry no local target (UWP-style empty targets, network-only).
         internal static string ParseLnkLocalBasePath(string lnkPath)
         {
+            if (string.IsNullOrEmpty(lnkPath) || !File.Exists(lnkPath)) return null;
             try
             {
                 byte[] b = File.ReadAllBytes(lnkPath);
@@ -5515,6 +5637,8 @@ namespace WinPanel
                 }
                 return basePath;
             }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
             catch (Exception ex)
             {
                 AppLog.Write("ParseLnkLocalBasePath: " + ex.Message);
@@ -5534,6 +5658,15 @@ namespace WinPanel
         // session ResolveCache so edits to the source .lnk take effect at once.
         internal static string ResolveLnkChain(string path)
         {
+            string unused;
+            return ResolveLnkChain(path, out unused);
+        }
+
+        // Follows .lnk -> .lnk redirect chains while returning the already-parsed
+        // LocalBasePath of the final hop so callers never re-read the same .lnk.
+        internal static string ResolveLnkChain(string path, out string basePath)
+        {
+            basePath = null;
             if (string.IsNullOrEmpty(path) || !path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
                 return path;
             try
@@ -5543,11 +5676,16 @@ namespace WinPanel
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int hop = 0; hop < 8; hop++)
                 {
+                    basePath = null;
                     if (!seen.Add(cur)) break;
                     bool inIco = cur.StartsWith(icoPrefix, StringComparison.OrdinalIgnoreCase);
                     if ((!inIco && IconExtractor.IsNetworkPath(cur)) || !File.Exists(cur)) break;
                     string next = ParseLnkLocalBasePath(cur);
-                    if (string.IsNullOrEmpty(next) || !next.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) break;
+                    if (string.IsNullOrEmpty(next) || !next.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+                    {
+                        basePath = next;
+                        break;
+                    }
                     cur = next;
                 }
                 return cur;
@@ -6633,9 +6771,10 @@ namespace WinPanel
             try { searchRowH = Math.Max(31, Math.Max(7, Math.Min(30, settings.SearchBoxFontSize)) + 22); } catch { }
             topSearchRowH = searchRowH;
             // Tab size follows the tabs font: the caption must fit at any size.
-            // One font instance is built here and reused for every tab button
-            // (MakeFont walks the family cache on each call).
-            Font tabsFont = Settings.MakeFont(settings.FontTabsName, settings.FontTabsSize);
+            // Cached font instances are reused across LoadTabs rebuilds.
+            EnsureChromeFonts();
+            Font tabsFont, tabsFontActive;
+            GetTabFonts(out tabsFont, out tabsFontActive);
             int tabH = tabsFont.Height + 12;
             int tabPitch = tabH + 4;
             // Tab rows sit directly above the search row: no filler space between them.
@@ -6648,8 +6787,7 @@ namespace WinPanel
             string plateCaption = "⟳ " + Loc.S("Update", "Обновить");
             if (updateAvailableVersion != null)
             {
-                using (var pf = new Font("Segoe UI", 9f, FontStyle.Bold))
-                    plateW = Math.Max(64, TextRenderer.MeasureText(plateCaption, pf).Width + 18);
+                plateW = Math.Max(64, TextRenderer.MeasureText(plateCaption, uiBtnFont9Bold).Width + 18);
             }
             // Fixed 35px action buttons (collapse-toggle / grid / edit / settings,
             // plus the optional help button) + the optional update plate. Both
@@ -6665,17 +6803,17 @@ namespace WinPanel
 
             // Added close-first: WinForms applies Dock.Left in reverse order, so the
             // visual result is min / max / close from left to right.
-            var closeBtn = new Button { Text = "✕", Width = 35, Height = 31, Dock = DockStyle.Left, FlatStyle = FlatStyle.Flat, BackColor = bgColor, ForeColor = textColor, Cursor = Cursors.Hand, Font = new Font("Segoe UI", 10f), TabStop = false };
+            var closeBtn = new Button { Text = "✕", Width = 35, Height = 31, Dock = DockStyle.Left, FlatStyle = FlatStyle.Flat, BackColor = bgColor, ForeColor = textColor, Cursor = Cursors.Hand, Font = uiBtnFont10, TabStop = false };
             closeBtn.FlatAppearance.BorderSize = 0; closeBtn.FlatAppearance.MouseOverBackColor = Color.Red;
             closeBtn.Click += (s, e) => this.Close();
             winRow.Controls.Add(closeBtn);
 
-            var maxBtn = new Button { Text = "🗖", Width = 35, Height = 31, Dock = DockStyle.Left, FlatStyle = FlatStyle.Flat, BackColor = bgColor, ForeColor = textColor, Cursor = Cursors.Hand, Font = new Font("Segoe UI", 10f), TabStop = false };
+            var maxBtn = new Button { Text = "🗖", Width = 35, Height = 31, Dock = DockStyle.Left, FlatStyle = FlatStyle.Flat, BackColor = bgColor, ForeColor = textColor, Cursor = Cursors.Hand, Font = uiBtnFont10, TabStop = false };
             maxBtn.FlatAppearance.BorderSize = 0; maxBtn.FlatAppearance.MouseOverBackColor = hoverColor;
             maxBtn.Click += (s, e) => this.WindowState = this.WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
             winRow.Controls.Add(maxBtn);
 
-            var minBtn = new Button { Text = "🗕", Width = 35, Height = 31, Dock = DockStyle.Left, FlatStyle = FlatStyle.Flat, BackColor = bgColor, ForeColor = textColor, Cursor = Cursors.Hand, Font = new Font("Segoe UI", 10f), TabStop = false };
+            var minBtn = new Button { Text = "🗕", Width = 35, Height = 31, Dock = DockStyle.Left, FlatStyle = FlatStyle.Flat, BackColor = bgColor, ForeColor = textColor, Cursor = Cursors.Hand, Font = uiBtnFont10, TabStop = false };
             minBtn.FlatAppearance.BorderSize = 0; minBtn.FlatAppearance.MouseOverBackColor = hoverColor;
             minBtn.Click += (s, e) => this.WindowState = FormWindowState.Minimized;
             winRow.Controls.Add(minBtn);
@@ -6698,7 +6836,7 @@ namespace WinPanel
                 BackColor = bgColor,
                 ForeColor = textColor,
                 Cursor = Cursors.Hand,
-                Font = new Font("Segoe UI", 11f)
+                Font = uiBtnFont11
             };
             settingsBtn.FlatAppearance.BorderSize = 0;
             settingsBtn.FlatAppearance.MouseOverBackColor = hoverColor;
@@ -6721,7 +6859,7 @@ namespace WinPanel
                     BackColor = Color.FromArgb(39, 174, 96),
                     ForeColor = Color.White,
                     Cursor = Cursors.Hand,
-                    Font = new Font("Segoe UI", 9f, FontStyle.Bold)
+                    Font = uiBtnFont9Bold
                 };
                 updateBtn.FlatAppearance.BorderSize = 0;
                 updateBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(46, 204, 113);
@@ -6745,7 +6883,7 @@ namespace WinPanel
                 BackColor = editState == 0 ? bgColor : (editState == 2 ? Color.FromArgb(192, 57, 43) : panelColor),
                 ForeColor = textColor,
                 Cursor = Cursors.Hand,
-                Font = new Font("Segoe UI", 11f)
+                Font = uiBtnFont11
             };
             editBtn.FlatAppearance.BorderSize = 0;
             editBtn.FlatAppearance.MouseOverBackColor = hoverColor;
@@ -6770,7 +6908,7 @@ namespace WinPanel
                 BackColor = settings.GridVisible ? panelColor : bgColor,
                 ForeColor = textColor,
                 Cursor = Cursors.Hand,
-                Font = new Font("Segoe UI", 11f)
+                Font = uiBtnFont11
             };
             gridBtn.FlatAppearance.BorderSize = 0;
             gridBtn.FlatAppearance.MouseOverBackColor = hoverColor;
@@ -6801,7 +6939,7 @@ namespace WinPanel
                 BackColor = settings.CollapseOnTileClick ? Color.FromArgb(39, 174, 96) : bgColor,
                 ForeColor = settings.CollapseOnTileClick ? Color.White : textColor,
                 Cursor = Cursors.Hand,
-                Font = new Font("Segoe UI", 11f)
+                Font = uiBtnFont11
             };
             collapseBtn.FlatAppearance.BorderSize = 0;
             collapseBtn.FlatAppearance.MouseOverBackColor = hoverColor;
@@ -6831,7 +6969,7 @@ namespace WinPanel
                     BackColor = bgColor,
                     ForeColor = textColor,
                     Cursor = Cursors.Hand,
-                    Font = new Font("Segoe UI", 11f, FontStyle.Bold)
+                    Font = uiBtnFont11Bold
                 };
                 helpBtn.FlatAppearance.BorderSize = 0;
                 helpBtn.FlatAppearance.MouseOverBackColor = hoverColor;
@@ -6875,12 +7013,6 @@ namespace WinPanel
                 };
                 layoutPanel.SetTheme(bgColor, settings.IsLightTheme);
                 ApplyTabBackground(layoutPanel, tabData);
-                // Panel.DoubleBuffered is protected; without it every tile drag
-                // erased+repainted the exposed background and made the icons of
-                // the neighbouring tiles blink. (ScrollPanel also sets it; kept
-                // for any plain Panel fallback.)
-                typeof(Panel).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-                    .SetValue(layoutPanel, true, null);
                 layoutPanel.DragEnter += LayoutPanel_DragEnter;
                 layoutPanel.DragDrop += LayoutPanel_DragDrop;
                 if (AutoStart.IsElevated())
@@ -7014,7 +7146,7 @@ namespace WinPanel
                 BackColor = bgColor,
                 ForeColor = textColor,
                 Cursor = Cursors.Hand,
-                Font = new Font("Segoe UI", 12f, FontStyle.Bold)
+                Font = uiBtnFont12Bold
             };
             addTabBtn.FlatAppearance.BorderSize = 0;
             addTabBtn.FlatAppearance.MouseOverBackColor = hoverColor;
@@ -7043,7 +7175,16 @@ namespace WinPanel
             try
             {
                 int bfs = Math.Max(7, Math.Min(30, settings.SearchBoxFontSize));
-                if (bfs != 9) sBox.Font = new Font(sBox.Font.FontFamily, bfs);
+                if (bfs != 9)
+                {
+                    if (cachedSearchBoxFont == null || cachedSearchBoxFontSize != bfs)
+                    {
+                        if (cachedSearchBoxFont != null) { try { cachedSearchBoxFont.Dispose(); } catch { } }
+                        cachedSearchBoxFont = new Font(sBox.Font.FontFamily, bfs);
+                        cachedSearchBoxFontSize = bfs;
+                    }
+                    sBox.Font = cachedSearchBoxFont;
+                }
                 // The row always matches the font-dependent box height.
                 searchRow.Height = Math.Max(31, bfs + 22);
                 if (bfs > 13) sBox.Width = 380;
@@ -7124,8 +7265,8 @@ namespace WinPanel
             try { if (panelSearchActive) ClearPanelSearch(); } catch { }
             ClearMultiSelection();
             foreach (var kv in layoutPanels) kv.Value.Visible = false;
-            Font tabFont = Settings.MakeFont(settings.FontTabsName, settings.FontTabsSize);
-            Font tabFontActive = Settings.MakeFont(settings.FontTabsName, settings.FontTabsSize, System.Drawing.FontStyle.Bold);
+            Font tabFont, tabFontActive;
+            GetTabFonts(out tabFont, out tabFontActive);
             Color tabColor = Settings.ParseColor(settings.FontTabsColor, textColor);
             foreach (var b in buttons)
             {
@@ -7329,6 +7470,12 @@ namespace WinPanel
                 {
                     if (tc.IconImage != null) tc.IconImage.Dispose();
                     foreach (var img in tc.ChildIcons) if (img != null) img.Dispose();
+                }
+                if (c.ContextMenu != null)
+                {
+                    var cm = c.ContextMenu;
+                    c.ContextMenu = null;
+                    try { cm.Dispose(); } catch { }
                 }
                 DisposeControlTree(c);
                 c.Dispose();
@@ -8501,7 +8648,7 @@ namespace WinPanel
                                 var fMoveMenu = fMenu.MenuItems.Add(Loc.S("Move to tab", "Переместить на вкладку"));
                                 FillMoveToTabMenu(fMoveMenu, panel, tabData, new List<ShortcutItem> { item });
                             }
-                            fMenu.Show(tile, e.Location);
+                            ShowAndDisposeMenu(fMenu, tile, e.Location);
                         }
                         else
                         {
@@ -9185,8 +9332,8 @@ namespace WinPanel
             tabData.TabColor = r;
             tabData.TabAlpha = r.Length == 0 ? 0 : alpha;
             records.Save(recordsPath);
-            Font tabFont = Settings.MakeFont(settings.FontTabsName, settings.FontTabsSize);
-            Font tabFontActive = Settings.MakeFont(settings.FontTabsName, settings.FontTabsSize, System.Drawing.FontStyle.Bold);
+            Font tabFont, tabFontActive;
+            GetTabFonts(out tabFont, out tabFontActive);
             Color tabTextColor = Settings.ParseColor(settings.FontTabsColor, textColor);
             ApplyTabButtonStyle(tabBtn, tabData, ReferenceEquals(tabBtn, activeTabBtn), tabTextColor, tabFont, tabFontActive);
         }
@@ -9643,7 +9790,7 @@ namespace WinPanel
                         foreach (var it in perFolder.Values) OpenContainingFolder(it);
                     });
                 m.MenuItems.Add(Loc.S("Clear selection", "Снять выделение"), (s2, e2) => ClearMultiSelection());
-                m.Show(tile, location);
+                ShowAndDisposeMenu(m, tile, location);
             }
             catch (Exception ex) { AppLog.Write("MultiSelectMenu", ex); }
         }
@@ -9708,6 +9855,7 @@ namespace WinPanel
             {
                 iconTasks.Clear();
                 if (iconTimer != null) { try { iconTimer.Stop(); iconTimer.Dispose(); } catch { } iconTimer = null; }
+                if (tip != null) { try { tip.Dispose(); } catch { } tip = null; }
             }
             base.Dispose(disposing);
         }
@@ -10146,7 +10294,9 @@ namespace WinPanel
                 menu.MenuItems.Add(Loc.S("Open shortcut location", "Открыть папку ярлыка"), (s2, e2) => MainForm.OpenShortcutLocation(child.Path));
             }
             if (menu.MenuItems.Count > 0)
-                menu.Show(tile, location);
+                MainForm.ShowAndDisposeMenu(menu, tile, location);
+            else
+                menu.Dispose();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -10912,7 +11062,7 @@ namespace WinPanel
             {
                 if (DeleteAction != null) DeleteAction();
             }));
-            m.Show(anchor, loc);
+            MainForm.ShowAndDisposeMenu(m, anchor, loc);
         }
 
         private void EditGroupStyle()
@@ -11605,6 +11755,15 @@ namespace WinPanel
             Scroll += delegate { Pulse(); };
             fade = new System.Windows.Forms.Timer { Interval = 50 };
             fade.Tick += FadeTick;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (fade != null) { try { fade.Stop(); fade.Dispose(); } catch { } fade = null; }
+            }
+            base.Dispose(disposing);
         }
 
         protected override CreateParams CreateParams
@@ -12812,7 +12971,7 @@ namespace WinPanel
                 FlatStyle = FlatStyle.Flat
             };
             cmbFontName.Items.Add(Loc.S("<Default>", "<По умолчанию>"));
-            foreach (var ff in FontFamily.Families) cmbFontName.Items.Add(ff.Name);
+            foreach (var fn in Settings.GetInstalledFontNames()) cmbFontName.Items.Add(fn);
             string curFn = grp != null ? (grp.FontName ?? "") : "";
             int fnIdx = string.IsNullOrEmpty(curFn) ? 0 : cmbFontName.Items.IndexOf(curFn);
             cmbFontName.SelectedIndex = fnIdx >= 0 ? fnIdx : 0;
@@ -13709,7 +13868,6 @@ namespace WinPanel
             catch { }
             if (!SingleInstance.Start())
             {
-                SingleInstance.NotifyExisting();
                 return;
             }
             // A moved folder: fix stored <exe>\ico paths that point to the old

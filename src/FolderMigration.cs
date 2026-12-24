@@ -25,14 +25,27 @@ namespace WinPanel
                     : AppDomain.CurrentDomain.BaseDirectory; // ends with '\'
                 if (!cur.EndsWith("\\", StringComparison.Ordinal)) cur += "\\";
                 string iniPath = Path.Combine(cur, "settings.ini");
+                var ini = new IniFile(iniPath);
                 string last;
-                try { last = new IniFile(iniPath).Read("InstallDir"); }
+                try
+                {
+                    last = ini.Read("InstallDir", "Meta");
+                    if (string.IsNullOrWhiteSpace(last))
+                    {
+                        string legacy = ini.Read("InstallDir", "Settings");
+                        if (!string.IsNullOrWhiteSpace(legacy))
+                        {
+                            last = legacy;
+                            try { ini.Write("InstallDir", last, "Meta"); } catch { }
+                        }
+                    }
+                }
                 catch { return; }
 
                 if (string.IsNullOrWhiteSpace(last))
                 {
                     // First run with this mechanism: just remember the location.
-                    try { new IniFile(iniPath).Write("InstallDir", cur); } catch { }
+                    try { ini.Write("InstallDir", cur, "Meta"); } catch { }
                     return;
                 }
                 if (string.Equals(last.TrimEnd('\\') + "\\", cur.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
@@ -43,7 +56,7 @@ namespace WinPanel
                 n += RebaseFile(Path.Combine(cur, "records.xml"), oldRoot, cur);
                 n += RebaseFile(Path.Combine(cur, "filetypes.xml"), oldRoot, cur);
                 n += RebaseFile(Path.Combine(cur, "bookmarks.xml"), oldRoot, cur);
-                try { new IniFile(iniPath).Write("InstallDir", cur); } catch { }
+                try { ini.Write("InstallDir", cur, "Meta"); } catch { }
                 AppLog.Write("Folder moved: " + last + " -> " + cur + "; rebased " + n + " stored path(s)");
             }
             catch (Exception ex)

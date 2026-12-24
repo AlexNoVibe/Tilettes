@@ -38,9 +38,10 @@ namespace WinPanel
             if (slash >= 0) aumid = aumid.Substring(slash + 1);
 
             // 1) The activation manager.
+            IApplicationActivationManager mgr = null;
             try
             {
-                var mgr = (IApplicationActivationManager)new ApplicationActivationManager();
+                mgr = (IApplicationActivationManager)new ApplicationActivationManager();
                 uint pid;
                 int hr = mgr.ActivateApplication(aumid, "", 0, out pid);
                 if (hr == 0)
@@ -51,6 +52,10 @@ namespace WinPanel
                 AppLog.Write("UwpApps: activation manager failed for " + aumid + " (0x" + hr.ToString("X") + ")");
             }
             catch (Exception ex) { AppLog.Write("UwpApps: activation manager", ex); }
+            finally
+            {
+                if (mgr != null) { try { Marshal.ReleaseComObject(mgr); } catch { } }
+            }
 
             // 2) Plain ShellExecute of the parse name.
             try
