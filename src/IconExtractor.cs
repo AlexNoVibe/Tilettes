@@ -51,45 +51,313 @@ namespace WinPanel
         // as clones: callers own and dispose their copy, the cached original is
         // never disposed. Stale icons are possible if a file's icon is changed
         // externally mid-session - an app restart refreshes them.
-        private static readonly object CacheGate = new object();
-        private static readonly Dictionary<string, Image> IconCache = new Dictionary<string, Image>(StringComparer.OrdinalIgnoreCase);
-        private static readonly Queue<string> IconCacheOrder = new Queue<string>();
-        private const int IconCacheCap = 768;
-
-        private static Image CacheGet(string key)
+        // Session icon cache with LRU order and both count and byte budgets.
+        // Background callers (CacheGet / GetIconAuto / LoadAny) still receive
+        // owned clones so GDI+ never draws the same Bitmap on two threads.
+        // UI callers may use TryAcquireCached* + ReleaseImage to share the
+        // master Bitmap across live tiles with zero clone allocations.
+        private class CacheEntry
         {
-            lock (CacheGate)
+            public Image Img;
+            public long Bytes;
+            public LinkedListNode<string> Node;
+        }
+
+        private static readonly object CacheGate = new object();
+        private static readonly Dictionary<string, CacheEntry> IconCache = new Dictionary<string, CacheEntry>(StringComparer.OrdinalIgnoreCase);
+        private static readonly LinkedList<string> IconCacheLru = new LinkedList<string>();
+        private static readonly Dictionary<Image, int> SharedRefCounts = new Dictionary<Image, int>();
+        private static long iconCacheBytes;
+        private const int IconCacheCap = 768;
+        internal const long IconCacheMaxBytes = 12L * 1024 * 1024;
+
+        internal static long EstimateImageBytes(Image img)
+        {
+            if (img == null) return 0;
+            try { return (long)Math.Max(1, img.Width) * Math.Max(1, img.Height) * 4L; }
+            catch { return 0; }
+        }
+
+        internal static int IconCacheCount { get { lock (CacheGate) { return IconCache.Count; } } }
+        internal static long IconCacheBytes { get { lock (CacheGate) { return iconCacheBytes; } } }
+
+        // Must be called under CacheGate.
+        private static void TouchLruLocked(CacheEntry e)
+        {
+            if (e.Node != null && e.Node.List == IconCacheLru)
             {
-                Image hit;
-                if (!IconCache.TryGetValue(key, out hit)) return null;
-                try { return (Image)hit.Clone(); }
-                catch { IconCache.Remove(key); try { hit.Dispose(); } catch { } return null; }
+                IconCacheLru.Remove(e.Node);
+                IconCacheLru.AddLast(e.Node);
             }
         }
 
-        private static void CachePut(string key, Image img)
+        // Must be called under CacheGate.
+        private static void DecrementSharedLocked(Image img, List<Image> toDispose)
+        {
+            if (img == null) return;
+            int refs;
+            if (!SharedRefCounts.TryGetValue(img, out refs))
+            {
+                toDispose.Add(img);
+                return;
+            }
+            if (refs <= 1)
+            {
+                SharedRefCounts.Remove(img);
+                toDispose.Add(img);
+            }
+            else
+            {
+                SharedRefCounts[img] = refs - 1;
+            }
+        }
+
+        private static void DisposeAll(List<Image> list)
+        {
+            if (list == null) return;
+            for (int i = 0; i < list.Count; i++)
+            {
+                try { list[i].Dispose(); } catch { }
+            }
+        }
+
+        // Releases an image returned by TryAcquireCached* (shared master) or any
+        // ordinary owned Bitmap. Safe for null and non-shared images.
+        public static void ReleaseImage(Image img)
+        {
+            if (img == null) return;
+            List<Image> toDispose = null;
+            lock (CacheGate)
+            {
+                int refs;
+                if (!SharedRefCounts.TryGetValue(img, out refs))
+                {
+                    // Not tracked as shared - dispose outside the lock.
+                    toDispose = new List<Image>(1) { img };
+                }
+                else if (refs <= 1)
+                {
+                    SharedRefCounts.Remove(img);
+                    toDispose = new List<Image>(1) { img };
+                }
+                else
+                {
+                    SharedRefCounts[img] = refs - 1;
+                }
+            }
+            DisposeAll(toDispose);
+        }
+
+        // Registers an externally held shared image (e.g. a cached fail icon) so
+        // ReleaseImage never disposes it while still registered.
+        internal static void RegisterSharedImage(Image img)
         {
             if (img == null) return;
             lock (CacheGate)
             {
-                if (!IconCache.ContainsKey(key)) IconCacheOrder.Enqueue(key);
-                Image old;
-                if (IconCache.TryGetValue(key, out old)) { try { old.Dispose(); } catch { } }
-                IconCache[key] = img;
-                // Past the cap retire the oldest quarter instead of wiping the whole
-                // cache: a full Clear() threw away the hot working set, so every
-                // rebuild re-stat'ed and re-decoded all icons from the disk cache.
-                while (IconCache.Count > IconCacheCap && IconCacheOrder.Count > 0)
+                int refs;
+                if (SharedRefCounts.TryGetValue(img, out refs))
+                    SharedRefCounts[img] = refs + 1;
+                else
+                    SharedRefCounts[img] = 1;
+            }
+        }
+
+        // Increments the ref-count of a registered shared image and returns it.
+        internal static Image AcquireSharedImage(Image img)
+        {
+            if (img == null) return null;
+            lock (CacheGate)
+            {
+                int refs;
+                if (SharedRefCounts.TryGetValue(img, out refs))
+                    SharedRefCounts[img] = refs + 1;
+                else
+                    SharedRefCounts[img] = 2;
+                return img;
+            }
+        }
+
+        // Clones a possibly-shared image under CacheGate so it cannot race with UI DrawFitShared.
+        internal static Image CloneSharedSafe(Image img)
+        {
+            if (img == null) return null;
+            lock (CacheGate)
+            {
+                return (Image)img.Clone();
+            }
+        }
+
+        // Draws an image, holding CacheGate when it is tracked as shared so background
+        // Bitmap.Clone() calls never collide with UI Graphics.DrawImage() on the same Bitmap.
+        internal static void DrawFitShared(Graphics g, Image img, Rectangle dest, bool fastScale)
+        {
+            if (img == null) return;
+            bool shared;
+            lock (CacheGate) { shared = SharedRefCounts.ContainsKey(img); }
+            if (!shared)
+            {
+                DrawFit(g, img, dest, fastScale);
+                return;
+            }
+            lock (CacheGate)
+            {
+                DrawFit(g, img, dest, fastScale);
+            }
+        }
+
+        // Releases a cache-side reference to a shared image (returns true if caller should dispose it).
+        internal static bool ReleaseSharedAndCheckDispose(Image img)
+        {
+            if (img == null) return false;
+            lock (CacheGate)
+            {
+                int refs;
+                if (!SharedRefCounts.TryGetValue(img, out refs)) return true;
+                if (refs <= 1)
                 {
-                    string staleKey = IconCacheOrder.Dequeue();
-                    Image stale;
+                    SharedRefCounts.Remove(img);
+                    return true;
+                }
+                SharedRefCounts[img] = refs - 1;
+                return false;
+            }
+        }
+
+        private static Image CacheGet(string key)
+        {
+            Image dead = null;
+            lock (CacheGate)
+            {
+                CacheEntry hit;
+                if (!IconCache.TryGetValue(key, out hit)) return null;
+                TouchLruLocked(hit);
+                try { return (Image)hit.Img.Clone(); }
+                catch
+                {
+                    IconCache.Remove(key);
+                    iconCacheBytes -= hit.Bytes;
+                    if (hit.Node != null && hit.Node.List == IconCacheLru) IconCacheLru.Remove(hit.Node);
+                    var tmp = new List<Image>(1);
+                    DecrementSharedLocked(hit.Img, tmp);
+                    if (tmp.Count > 0) dead = tmp[0];
+                }
+            }
+            if (dead != null) { try { dead.Dispose(); } catch { } }
+            return null;
+        }
+
+        private static Image CacheAcquire(string key)
+        {
+            lock (CacheGate)
+            {
+                CacheEntry hit;
+                if (!IconCache.TryGetValue(key, out hit) || hit.Img == null) return null;
+                TouchLruLocked(hit);
+                int refs;
+                if (SharedRefCounts.TryGetValue(hit.Img, out refs))
+                    SharedRefCounts[hit.Img] = refs + 1;
+                else
+                    SharedRefCounts[hit.Img] = 2; // 1 for cache + 1 for caller
+                return hit.Img;
+            }
+        }
+
+        private static Image CachePut(string key, Image img, bool acquireForCaller, bool cloneForCaller)
+        {
+            if (img == null) return null;
+            long bytes = EstimateImageBytes(img);
+            List<Image> toDispose = null;
+            Image result = null;
+            lock (CacheGate)
+            {
+                CacheEntry old;
+                if (IconCache.TryGetValue(key, out old))
+                {
+                    iconCacheBytes -= old.Bytes;
+                    if (old.Node != null && old.Node.List == IconCacheLru) IconCacheLru.Remove(old.Node);
+                    if (!ReferenceEquals(old.Img, img))
+                    {
+                        if (toDispose == null) toDispose = new List<Image>();
+                        DecrementSharedLocked(old.Img, toDispose);
+                    }
+                }
+                var node = IconCacheLru.AddLast(key);
+                var entry = new CacheEntry { Img = img, Bytes = bytes, Node = node };
+                IconCache[key] = entry;
+                iconCacheBytes += bytes;
+                if (old != null && ReferenceEquals(old.Img, img))
+                {
+                    if (acquireForCaller)
+                    {
+                        int cur;
+                        SharedRefCounts[img] = SharedRefCounts.TryGetValue(img, out cur) ? cur + 1 : 2;
+                    }
+                }
+                else
+                {
+                    SharedRefCounts[img] = acquireForCaller ? 2 : 1;
+                }
+
+                if (cloneForCaller)
+                {
+                    try { result = (Image)img.Clone(); }
+                    catch { result = null; }
+                }
+                else if (acquireForCaller)
+                {
+                    result = img;
+                }
+
+                while ((IconCache.Count > IconCacheCap || iconCacheBytes > IconCacheMaxBytes) && IconCacheLru.Count > 1)
+                {
+                    string staleKey = IconCacheLru.First.Value;
+                    IconCacheLru.RemoveFirst();
+                    CacheEntry stale;
                     if (IconCache.TryGetValue(staleKey, out stale))
                     {
                         IconCache.Remove(staleKey);
-                        try { stale.Dispose(); } catch { }
+                        iconCacheBytes -= stale.Bytes;
+                        if (toDispose == null) toDispose = new List<Image>();
+                        DecrementSharedLocked(stale.Img, toDispose);
                     }
                 }
             }
+            DisposeAll(toDispose);
+            return result;
+        }
+
+        private static Image CachePut(string key, Image img, bool acquireForCaller)
+        {
+            return CachePut(key, img, acquireForCaller, false);
+        }
+
+        private static Image CachePutAndClone(string key, Image img)
+        {
+            return CachePut(key, img, false, true);
+        }
+
+        private static void CachePut(string key, Image img)
+        {
+            CachePut(key, img, false, false);
+        }
+
+        // Clears only the in-memory session cache (leaves persistent iconcache\ PNGs untouched).
+        internal static void ClearSessionCacheOnly()
+        {
+            List<Image> toDispose;
+            lock (CacheGate)
+            {
+                toDispose = new List<Image>(IconCache.Count);
+                foreach (var e in IconCache.Values)
+                {
+                    if (e != null && e.Img != null) DecrementSharedLocked(e.Img, toDispose);
+                }
+                IconCache.Clear();
+                IconCacheLru.Clear();
+                iconCacheBytes = 0;
+            }
+            DisposeAll(toDispose);
         }
 
         // ---------- persistent disk cache ----------
@@ -100,6 +368,84 @@ namespace WinPanel
         // share can block for the SMB timeout, so it is never done for them).
         private static readonly string IconCacheDir = BuildIconCacheDir();
         private static int diskCleanupDone;
+        private static int diskDirCreated;
+        private static readonly object DiskIndexGate = new object();
+        private static HashSet<string> diskCacheIndex; // lowercase file names ("<md5>.png")
+
+        private static HashSet<string> EnsureDiskCacheIndex()
+        {
+            var idx = diskCacheIndex;
+            if (idx != null) return idx;
+            lock (DiskIndexGate)
+            {
+                if (diskCacheIndex != null) return diskCacheIndex;
+                var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                bool ok = false;
+                try
+                {
+                    if (!string.IsNullOrEmpty(IconCacheDir))
+                    {
+                        if (Directory.Exists(IconCacheDir))
+                        {
+                            System.Threading.Interlocked.Exchange(ref diskDirCreated, 1);
+                            foreach (string p in Directory.EnumerateFiles(IconCacheDir, "*.png"))
+                            {
+                                string name = Path.GetFileName(p);
+                                if (!string.IsNullOrEmpty(name)) set.Add(name);
+                            }
+                        }
+                        ok = true;
+                    }
+                }
+                catch { }
+                // Latch only on a clean scan; a transient I/O error must not disable disk reads for the session.
+                if (ok) diskCacheIndex = set;
+                return set;
+            }
+        }
+
+        private static bool DiskIndexContains(string file)
+        {
+            if (string.IsNullOrEmpty(file)) return false;
+            string name = Path.GetFileName(file);
+            if (string.IsNullOrEmpty(name)) return false;
+            var set = EnsureDiskCacheIndex();
+            lock (DiskIndexGate) { return set.Contains(name); }
+        }
+
+        private static void DiskIndexAdd(string file)
+        {
+            if (string.IsNullOrEmpty(file)) return;
+            string name = Path.GetFileName(file);
+            if (string.IsNullOrEmpty(name)) return;
+            var set = EnsureDiskCacheIndex();
+            lock (DiskIndexGate) { set.Add(name); }
+        }
+
+        private static void DiskIndexRemove(string file)
+        {
+            if (string.IsNullOrEmpty(file)) return;
+            string name = Path.GetFileName(file);
+            if (string.IsNullOrEmpty(name)) return;
+            var set = diskCacheIndex;
+            if (set == null) return;
+            lock (DiskIndexGate) { set.Remove(name); }
+        }
+
+        private static int DiskIndexCount()
+        {
+            var set = EnsureDiskCacheIndex();
+            lock (DiskIndexGate) { return set.Count; }
+        }
+
+        private static void DiskIndexClear()
+        {
+            lock (DiskIndexGate)
+            {
+                if (diskCacheIndex != null) diskCacheIndex.Clear();
+                else diskCacheIndex = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            }
+        }
 
         // UNC paths and network-mapped drives. Local-only checks (no I/O), safe to
         // call on the UI thread: callers send such paths to worker threads because
@@ -223,13 +569,15 @@ namespace WinPanel
         {
             Image img = DiskCacheGet(file);
             if (img != null || file == null) return img;
+            // Skip legacy mtime-hashed stat calls completely when the disk cache is empty.
+            if (DiskIndexCount() == 0) return null;
             try
             {
                 string legacy = LegacyDiskCacheFile(path, large);
-                if (legacy == null || string.Equals(legacy, file, StringComparison.OrdinalIgnoreCase) || !File.Exists(legacy)) return null;
+                if (legacy == null || string.Equals(legacy, file, StringComparison.OrdinalIgnoreCase) || !DiskIndexContains(legacy)) return null;
                 Image old = DiskCacheGet(legacy);
                 if (old == null) return null;
-                try { File.Move(legacy, file); } catch { }
+                try { File.Move(legacy, file); DiskIndexRemove(legacy); DiskIndexAdd(file); } catch { }
                 return old;
             }
             catch { return null; }
@@ -239,7 +587,7 @@ namespace WinPanel
         {
             try
             {
-                if (file == null || !File.Exists(file)) return null;
+                if (file == null || !DiskIndexContains(file)) return null;
                 // Decode from bytes and clone into a standalone Bitmap:
                 // new Bitmap(file) locks the file, and new Bitmap(ms) requires ms to stay alive for Save().
                 Bitmap bmp;
@@ -249,10 +597,16 @@ namespace WinPanel
                 if (!HasVisiblePixels(bmp))
                 {
                     bmp.Dispose();
+                    DiskIndexRemove(file);
                     try { File.Delete(file); } catch { }
                     return null;
                 }
                 return bmp;
+            }
+            catch (FileNotFoundException)
+            {
+                DiskIndexRemove(file);
+                return null;
             }
             catch { return null; }
         }
@@ -275,17 +629,23 @@ namespace WinPanel
             try
             {
                 string file = CacheFileForKey(key);
-                if (file != null && File.Exists(file)) File.Delete(file);
+                if (file != null)
+                {
+                    DiskIndexRemove(file);
+                    if (File.Exists(file)) File.Delete(file);
+                }
             }
             catch { }
         }
 
+        private static readonly char[] HexDigits = "0123456789abcdef".ToCharArray();
+
         [ThreadStatic]
         private static System.Security.Cryptography.MD5 tlsMd5;
         [ThreadStatic]
-        private static StringBuilder tlsHexSb;
+        private static char[] tlsHexChars;
 
-        private static string CacheFileForKey(string key)
+        internal static string CacheFileForKey(string key)
         {
             if (IconCacheDir == null || string.IsNullOrEmpty(key)) return null;
             try
@@ -297,33 +657,71 @@ namespace WinPanel
                     tlsMd5 = md5;
                 }
                 var bytes = md5.ComputeHash(Encoding.UTF8.GetBytes(key));
-                var sb = tlsHexSb;
-                if (sb == null)
+                var chars = tlsHexChars;
+                int hexLen = bytes.Length * 2;
+                if (chars == null || chars.Length != hexLen + 4)
                 {
-                    sb = new StringBuilder(bytes.Length * 2);
-                    tlsHexSb = sb;
+                    chars = new char[hexLen + 4];
+                    chars[hexLen] = '.';
+                    chars[hexLen + 1] = 'p';
+                    chars[hexLen + 2] = 'n';
+                    chars[hexLen + 3] = 'g';
+                    tlsHexChars = chars;
                 }
-                else sb.Length = 0;
-                for (int i = 0; i < bytes.Length; i++) sb.Append(bytes[i].ToString("x2"));
-                return Path.Combine(IconCacheDir, sb.ToString() + ".png");
+                for (int i = 0; i < bytes.Length; i++)
+                {
+                    int b = bytes[i];
+                    chars[i * 2] = HexDigits[b >> 4];
+                    chars[i * 2 + 1] = HexDigits[b & 0x0F];
+                }
+                return Path.Combine(IconCacheDir, new string(chars));
             }
             catch { return null; }
         }
 
         private static void DiskCachePut(string file, Image img)
         {
+            string tmp = null;
             try
             {
                 if (file == null || img == null) return;
-                Directory.CreateDirectory(IconCacheDir);
-                string tmp = file + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
-                img.Save(tmp, System.Drawing.Imaging.ImageFormat.Png);
-                if (File.Exists(file)) File.Delete(file);
-                File.Move(tmp, file);
+                if (System.Threading.Interlocked.Exchange(ref diskDirCreated, 1) == 0)
+                    Directory.CreateDirectory(IconCacheDir);
+                tmp = file + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
+                try
+                {
+                    img.Save(tmp, System.Drawing.Imaging.ImageFormat.Png);
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    Directory.CreateDirectory(IconCacheDir);
+                    img.Save(tmp, System.Drawing.Imaging.ImageFormat.Png);
+                }
+                if (DiskIndexContains(file))
+                {
+                    try { File.Replace(tmp, file, null); tmp = null; }
+                    catch
+                    {
+                        if (File.Exists(file)) File.Delete(file);
+                        File.Move(tmp, file);
+                        tmp = null;
+                    }
+                }
+                else
+                {
+                    if (File.Exists(file)) File.Delete(file);
+                    File.Move(tmp, file);
+                    tmp = null;
+                }
+                DiskIndexAdd(file);
                 if (System.Threading.Interlocked.Exchange(ref diskCleanupDone, 1) == 0)
                     System.Threading.ThreadPool.QueueUserWorkItem(delegate { DiskCacheCleanup(); });
             }
             catch { }
+            finally
+            {
+                if (tmp != null) { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
+            }
         }
 
         // Keeps the cache folder bounded; past the caps the oldest half goes.
@@ -339,7 +737,10 @@ namespace WinPanel
                 if (files.Length <= 3000 && total <= 64L * 1024 * 1024) return;
                 Array.Sort(files, delegate(FileInfo a, FileInfo b) { return a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc); });
                 int keep = files.Length / 2;
-                for (int i = 0; i < files.Length - keep; i++) { try { files[i].Delete(); } catch { } }
+                for (int i = 0; i < files.Length - keep; i++)
+                {
+                    try { files[i].Delete(); DiskIndexRemove(files[i].FullName); } catch { }
+                }
             }
             catch { }
         }
@@ -361,8 +762,7 @@ namespace WinPanel
                 img = ExtractIconAuto(path, large);
                 if (img != null) DiskCachePut(diskFile, img);
             }
-            CachePut(key, img);
-            return img != null ? (Image)img.Clone() : null;
+            return CachePutAndClone(key, img);
         }
 
         // Cached-only probe of GetIconAuto: returns the icon when it is already
@@ -385,9 +785,29 @@ namespace WinPanel
                 string diskFile = DiskCacheFile(path, large);
                 img = DiskCacheGetMigrated(path, large, diskFile);
                 if (img == null) return false;
-                CachePut(key, img);
-                img = (Image)img.Clone();
-                return true;
+                img = CachePutAndClone(key, img);
+                return img != null;
+            }
+            catch { img = null; return false; }
+        }
+
+        // Zero-clone UI-thread variant of TryGetCachedAuto. Callers MUST release
+        // the returned Image with ReleaseImage (never raw Dispose).
+        internal static bool TryAcquireCachedAuto(string path, bool large, out Image img)
+        {
+            img = null;
+            try
+            {
+                if (string.IsNullOrEmpty(path)) return false;
+                string key = (large ? "L|" : "S|") + path;
+                Image hit = CacheAcquire(key);
+                if (hit != null) { img = hit; return true; }
+                if (IsNetworkPath(path)) return false;
+                string diskFile = DiskCacheFile(path, large);
+                Image loaded = DiskCacheGetMigrated(path, large, diskFile);
+                if (loaded == null) return false;
+                img = CachePut(key, loaded, true);
+                return img != null;
             }
             catch { img = null; return false; }
         }
@@ -405,9 +825,27 @@ namespace WinPanel
                 if (img != null) return true;
                 img = DiskCacheGetByKey("A|" + path);
                 if (img == null) return false;
-                CachePut("A|" + path, img);
-                img = (Image)img.Clone();
-                return true;
+                img = CachePutAndClone("A|" + path, img);
+                return img != null;
+            }
+            catch { img = null; return false; }
+        }
+
+        // Zero-clone UI-thread variant of TryGetCachedAny. Callers MUST release
+        // the returned Image with ReleaseImage (never raw Dispose).
+        internal static bool TryAcquireCachedAny(string path, out Image img)
+        {
+            img = null;
+            try
+            {
+                if (string.IsNullOrEmpty(path)) return false;
+                string key = "A|" + path;
+                Image hit = CacheAcquire(key);
+                if (hit != null) { img = hit; return true; }
+                Image loaded = DiskCacheGetByKey(key);
+                if (loaded == null) return false;
+                img = CachePut(key, loaded, true);
+                return img != null;
             }
             catch { img = null; return false; }
         }
@@ -419,15 +857,19 @@ namespace WinPanel
         public static int ClearAllCaches()
         {
             int removed = 0;
+            List<Image> toDispose = null;
             lock (CacheGate)
             {
-                foreach (var img in IconCache.Values)
+                toDispose = new List<Image>(IconCache.Count);
+                foreach (var e in IconCache.Values)
                 {
-                    if (img != null) { try { img.Dispose(); } catch { } }
+                    if (e != null && e.Img != null) DecrementSharedLocked(e.Img, toDispose);
                 }
                 IconCache.Clear();
-                IconCacheOrder.Clear();
+                IconCacheLru.Clear();
+                iconCacheBytes = 0;
             }
+            DisposeAll(toDispose);
             try
             {
                 if (IconCacheDir != null)
@@ -441,6 +883,7 @@ namespace WinPanel
                 }
             }
             catch { }
+            DiskIndexClear();
             System.Threading.Interlocked.Exchange(ref diskCleanupDone, 1); // nothing left to clean up
             return removed;
         }
@@ -619,8 +1062,7 @@ namespace WinPanel
                         if (img != null) DiskCachePutByKey(key, img);
                     }
                 }
-                CachePut(key, img);
-                return img != null ? (Image)img.Clone() : null;
+                return CachePutAndClone(key, img);
             }
             catch (Exception ex)
             {
@@ -632,6 +1074,11 @@ namespace WinPanel
         // Shell icons often carry large fully transparent margins (some apps have no 256px
         // frame, leaving a tiny glyph in the corner of the jumbo canvas). Crop to the visible
         // glyph so tiles can scale it up instead of showing a small icon with dead space.
+        [ThreadStatic]
+        private static byte[] tlsRowBuf;
+        [ThreadStatic]
+        private static byte[] tlsPixelBuf;
+
         internal static bool HasVisiblePixels(Bitmap src)
         {
             if (src == null || src.Width <= 0 || src.Height <= 0) return false;
@@ -640,11 +1087,17 @@ namespace WinPanel
             try
             {
                 int stride = bd.Stride;
-                var row = new byte[stride];
+                int absStride = Math.Abs(stride);
+                var row = tlsRowBuf;
+                if (row == null || row.Length < absStride)
+                {
+                    row = new byte[absStride];
+                    tlsRowBuf = row;
+                }
                 long baseAddr = bd.Scan0.ToInt64();
                 for (int y = 0; y < h; y++)
                 {
-                    Marshal.Copy(new IntPtr(baseAddr + (long)y * stride), row, 0, stride);
+                    Marshal.Copy(new IntPtr(baseAddr + (long)y * stride), row, 0, absStride);
                     for (int x = 0; x < w; x++)
                     {
                         if (row[x * 4 + 3] > 0) return true;
@@ -672,20 +1125,55 @@ namespace WinPanel
             try
             {
                 int stride = bd.Stride;
-                var bytes = new byte[stride * h];
-                System.Runtime.InteropServices.Marshal.Copy(bd.Scan0, bytes, 0, bytes.Length);
-                for (int y = 0; y < h; y++)
+                int absStride = Math.Abs(stride);
+                int total = absStride * h;
+                byte[] bytes = total <= 1024 * 1024 ? tlsPixelBuf : null;
+                if (total <= 1024 * 1024 && (bytes == null || bytes.Length < total))
                 {
-                    int rowStart = y * stride;
-                    for (int x = 0; x < w; x++)
+                    bytes = new byte[total];
+                    tlsPixelBuf = bytes;
+                }
+                if (bytes != null && stride > 0)
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(bd.Scan0, bytes, 0, total);
+                    for (int y = 0; y < h; y++)
                     {
-                        if (bytes[rowStart + x * 4 + 3] > 16)
+                        int rowStart = y * stride;
+                        for (int x = 0; x < w; x++)
                         {
-                            solidPixels++;
-                            if (x < minX) minX = x;
-                            if (y < minY) minY = y;
-                            if (x > maxX) maxX = x;
-                            if (y > maxY) maxY = y;
+                            if (bytes[rowStart + x * 4 + 3] > 16)
+                            {
+                                solidPixels++;
+                                if (x < minX) minX = x;
+                                if (y < minY) minY = y;
+                                if (x > maxX) maxX = x;
+                                if (y > maxY) maxY = y;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    var row = tlsRowBuf;
+                    if (row == null || row.Length < absStride)
+                    {
+                        row = new byte[absStride];
+                        tlsRowBuf = row;
+                    }
+                    long baseAddr = bd.Scan0.ToInt64();
+                    for (int y = 0; y < h; y++)
+                    {
+                        Marshal.Copy(new IntPtr(baseAddr + (long)y * stride), row, 0, absStride);
+                        for (int x = 0; x < w; x++)
+                        {
+                            if (row[x * 4 + 3] > 16)
+                            {
+                                solidPixels++;
+                                if (x < minX) minX = x;
+                                if (y < minY) minY = y;
+                                if (x > maxX) maxX = x;
+                                if (y > maxY) maxY = y;
+                            }
                         }
                     }
                 }
@@ -708,6 +1196,11 @@ namespace WinPanel
         // Draws the image centered inside dest, scaled to fit while preserving aspect ratio.
         public static void DrawFit(Graphics g, Image img, Rectangle dest)
         {
+            DrawFit(g, img, dest, false);
+        }
+
+        public static void DrawFit(Graphics g, Image img, Rectangle dest, bool fastScale)
+        {
             if (img.Width <= 0 || img.Height <= 0)
             {
                 g.DrawImage(img, dest);
@@ -718,13 +1211,21 @@ namespace WinPanel
             int dh = Math.Max(1, (int)Math.Round(img.Height * scale));
             int x = dest.X + (dest.Width - dw) / 2;
             int y = dest.Y + (dest.Height - dh) / 2;
-            // The icons arrive at 96-256px and land on a ~50-70px tile: GDI+'s
-            // default bilinear sampling drops most of the source rows on such a
-            // downscale and leaves the glyph edges smudged. High quality
-            // bicubic averages the whole area instead - the flat-color folder
-            // glyphs stay crisp, photo thumbnails gain detail.
-            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+            if (fastScale || (dw <= 48 && dh <= 48 && img.Width <= 96 && img.Height <= 96))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+            }
+            else
+            {
+                // The icons arrive at 96-256px and land on a ~50-70px tile: GDI+'s
+                // default bilinear sampling drops most of the source rows on such a
+                // downscale and leaves the glyph edges smudged. High quality
+                // bicubic averages the whole area instead - the flat-color folder
+                // glyphs stay crisp, photo thumbnails gain detail.
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+            }
             g.DrawImage(img, new Rectangle(x, y, dw, dh));
         }
     }

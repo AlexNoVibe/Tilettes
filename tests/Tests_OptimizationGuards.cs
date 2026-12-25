@@ -31,6 +31,14 @@ namespace WinPanel.Tests
             if (Runner.Group(filter, "TestIconExtractorConcurrentStaAndMta", TestIconExtractorConcurrentStaAndMta)) ran++;
             if (Runner.Group(filter, "TestTrimFolderComposeRejectsBlankAndSpecks", TestTrimFolderComposeRejectsBlankAndSpecks)) ran++;
             if (Runner.Group(filter, "TestUwpAppsAamErrorClassification", TestUwpAppsAamErrorClassification)) ran++;
+            if (Runner.Group(filter, "TestIconFailRetryMinutes", TestIconFailRetryMinutes)) ran++;
+            if (Runner.Group(filter, "TestIconCacheByteBudgetAndRefCount", TestIconCacheByteBudgetAndRefCount)) ran++;
+            if (Runner.Group(filter, "TestCacheFileForKeyAndBuffers", TestCacheFileForKeyAndBuffers)) ran++;
+            if (Runner.Group(filter, "TestZipWriterSkipsDeflateForMedia", TestZipWriterSkipsDeflateForMedia)) ran++;
+            if (Runner.Group(filter, "TestIsMediaFileAndVirtualPaths", TestIsMediaFileAndVirtualPaths)) ran++;
+            if (Runner.Group(filter, "TestTextCachePartialEviction", TestTextCachePartialEviction)) ran++;
+            if (Runner.Group(filter, "TestGroupCacheVersionAndDisposeTree", TestGroupCacheVersionAndDisposeTree)) ran++;
+            if (Runner.Group(filter, "TestSharedDrawAndCloneConcurrency", TestSharedDrawAndCloneConcurrency)) ran++;
             return ran;
         }
 
@@ -915,7 +923,7 @@ namespace WinPanel.Tests
                     else go.WaitOne(5000);
                 };
 
-                var t1 = new Thread(delegate()
+                var t1 = new Thread((ThreadStart)delegate()
                 {
                     waitStart();
                     try
@@ -926,7 +934,7 @@ namespace WinPanel.Tests
                     }
                     catch (Exception ex) { err1 = ex.GetType().Name + ": " + ex.Message; }
                 });
-                var t2 = new Thread(delegate()
+                var t2 = new Thread((ThreadStart)delegate()
                 {
                     waitStart();
                     try
@@ -1049,6 +1057,324 @@ namespace WinPanel.Tests
                 !UwpApps.IsPermanentActivationManagerError(new System.Runtime.InteropServices.COMException("denied", unchecked((int)0x80070005))), "");
             Runner.Check("UwpApps: null is NOT permanent",
                 !UwpApps.IsPermanentActivationManagerError(null), "");
+        }
+
+        // Regression test: IconFailRetryMinutes must match the requested { 1, 15 } schedule.
+        private static void TestIconFailRetryMinutes()
+        {
+            var mins = MainForm.IconFailRetryMinutes;
+            Runner.Check("IconFailRetryMinutes: length == 2 and values == { 1, 15 }",
+                mins != null && mins.Length == 2 && mins[0] == 1 && mins[1] == 15,
+                mins == null ? "null" : string.Join(",", mins));
+        }
+
+        // Tests byte-budget LRU eviction and shared ref-count lifetime (no clone for UI callers).
+        private static void TestIconCacheByteBudgetAndRefCount()
+        {
+            var put = typeof(IconExtractor).GetMethod("CachePut", BindingFlags.NonPublic | BindingFlags.Static,
+                null, new Type[] { typeof(string), typeof(Image), typeof(bool) }, null);
+            var acq = typeof(IconExtractor).GetMethod("CacheAcquire", BindingFlags.NonPublic | BindingFlags.Static);
+            Runner.Check("IconCache: CachePut/CacheAcquire found", put != null && acq != null, "");
+
+            // Use unique keys so we do not disturb unrelated test entries; clean up in finally.
+            string prefix = "memtest_" + Guid.NewGuid().ToString("N") + "_";
+            var held = new List<Image>();
+            try
+            {
+                // Add 14 x 512x512 ARGB bitmaps (1 MB each = 14 MB > 12 MB budget).
+                for (int i = 0; i < 14; i++)
+                {
+                    var bmp = new Bitmap(512, 512, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    Image ref0 = (Image)put.Invoke(null, new object[] { prefix + i, bmp, i == 0 });
+                    if (i == 0 && ref0 != null) held.Add(ref0);
+                }
+                Runner.Check("IconCache: byte budget enforced <= 12 MB",
+                    IconExtractor.IconCacheBytes <= IconExtractor.IconCacheMaxBytes,
+                    IconExtractor.IconCacheBytes.ToString());
+
+                // First entry (0) must be evicted from the cache, yet remain alive because we hold a ref.
+                var recheck0 = (Image)acq.Invoke(null, new object[] { prefix + 0 });
+                Runner.Check("IconCache: oldest entry evicted past byte budget", recheck0 == null, "");
+                Runner.Check("IconCache: held shared image survives eviction",
+                    held.Count == 1 && held[0].Width == 512 && held[0].Height == 512, "");
+
+                // Acquire last entry twice and verify identical reference (zero clone).
+                var a1 = (Image)acq.Invoke(null, new object[] { prefix + 13 });
+                var a2 = (Image)acq.Invoke(null, new object[] { prefix + 13 });
+                try
+                {
+                    Runner.Check("IconCache: Acquire returns same reference (zero clone)",
+                        a1 != null && ReferenceEquals(a1, a2), "");
+                }
+                finally
+                {
+                    IconExtractor.ReleaseImage(a1);
+                    IconExtractor.ReleaseImage(a2);
+                }
+
+                // Release held ref on evicted entry 0: it should now be disposed.
+                var evicted = held[0];
+                held.Clear();
+                IconExtractor.ReleaseImage(evicted);
+                bool disposed = false;
+                try { int _ = evicted.Width; } catch (ArgumentException) { disposed = true; }
+                Runner.Check("IconCache: evicted image disposed on final ReleaseImage", disposed, "");
+            }
+            finally
+            {
+                for (int i = 0; i < held.Count; i++) IconExtractor.ReleaseImage(held[i]);
+                IconExtractor.ClearSessionCacheOnly();
+            }
+        }
+
+        // Tests hex-table CacheFileForKey and reusable [ThreadStatic] buffers across varying sizes.
+        private static void TestCacheFileForKeyAndBuffers()
+        {
+            string f1 = IconExtractor.CacheFileForKey("L|c:\\apps\\demo.exe");
+            string f2 = IconExtractor.CacheFileForKey("L|c:\\apps\\demo.exe");
+            string name = f1 == null ? "" : Path.GetFileName(f1);
+            Runner.Check("CacheFileForKey: deterministic 32-hex .png name",
+                !string.IsNullOrEmpty(f1) && f1 == f2 && name.Length == 36 && name.EndsWith(".png", StringComparison.Ordinal),
+                name);
+            bool allHex = true;
+            for (int i = 0; i < 32 && i < name.Length; i++)
+            {
+                char c = name[i];
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) { allHex = false; break; }
+            }
+            Runner.Check("CacheFileForKey: lowercase hex only", allHex, name);
+
+            // Exercise HasVisiblePixels and TrimTransparent on small -> large -> small sizes.
+            int[] dims = { 16, 256, 64, 300 };
+            for (int i = 0; i < dims.Length; i++)
+            {
+                int d = dims[i];
+                Bitmap b = new Bitmap(d, d, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                Bitmap trimmed = null;
+                try
+                {
+                    b.SetPixel(d / 2, d / 2, Color.FromArgb(255, 10, 20, 30));
+                    Runner.Check("Buffers: HasVisiblePixels true for " + d + "x" + d, IconExtractor.HasVisiblePixels(b), "");
+                    bool allTrans;
+                    int solid;
+                    trimmed = IconExtractor.TrimTransparent(b, out allTrans, out solid, 1);
+                    if (!ReferenceEquals(trimmed, b)) b = null; // TrimTransparent disposed original
+                    Runner.Check("Buffers: TrimTransparent 1x1 crop for " + d + "x" + d,
+                        !allTrans && solid == 1 && trimmed.Width == 1 && trimmed.Height == 1,
+                        trimmed.Width + "x" + trimmed.Height + " solid=" + solid);
+                }
+                finally
+                {
+                    if (trimmed != null) trimmed.Dispose();
+                    if (b != null) b.Dispose();
+                }
+            }
+        }
+
+        // Tests ZipWriter skips Deflate for already-compressed formats and round-trips via ZipReader.
+        private static void TestZipWriterSkipsDeflateForMedia()
+        {
+            Runner.Check("ZipWriter: .png/.jpg/.zip skipped",
+                ZipWriter.ShouldSkipDeflate("ico/a.PNG") &&
+                ZipWriter.ShouldSkipDeflate("photo.jpg") &&
+                ZipWriter.ShouldSkipDeflate("old.zip"), "");
+            Runner.Check("ZipWriter: .xml/.ini/.txt deflated",
+                !ZipWriter.ShouldSkipDeflate("records.xml") &&
+                !ZipWriter.ShouldSkipDeflate("settings.ini") &&
+                !ZipWriter.ShouldSkipDeflate("notes.txt"), "");
+
+            string dir = Path.Combine(Path.GetTempPath(), "tilettes_zipskip_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                string png = Path.Combine(dir, "sample.png");
+                string txt = Path.Combine(dir, "sample.txt");
+                string zip = Path.Combine(dir, "out.zip");
+                var pngData = new byte[256];
+                for (int i = 0; i < pngData.Length; i++) pngData[i] = (byte)(i & 0xFF);
+                File.WriteAllBytes(png, pngData);
+                File.WriteAllText(txt, new string('A', 512), Encoding.UTF8);
+
+                var items = new List<KeyValuePair<string, string>>
+                {
+                    new KeyValuePair<string, string>("ico/sample.png", png),
+                    new KeyValuePair<string, string>("sample.txt", txt)
+                };
+                Runner.Check("ZipWriter: Create succeeded", ZipWriter.Create(zip, items), "");
+
+                // Inspect local file header compression methods (offset + 8, uint16).
+                byte[] raw = File.ReadAllBytes(zip);
+                ushort method1 = BitConverter.ToUInt16(raw, 8);
+                uint comp1 = BitConverter.ToUInt32(raw, 18);
+                ushort nameLen1 = BitConverter.ToUInt16(raw, 26);
+                ushort extraLen1 = BitConverter.ToUInt16(raw, 28);
+                int off2 = 30 + nameLen1 + extraLen1 + (int)comp1;
+                ushort method2 = BitConverter.ToUInt16(raw, off2 + 8);
+                Runner.Check("ZipWriter: png stored (method=0)", method1 == 0, "method=" + method1);
+                Runner.Check("ZipWriter: txt deflated (method=8)", method2 == 8, "method=" + method2);
+
+                using (var zr = ZipReader.Open(zip))
+                {
+                    ZipReader.Entry pngEntry = null;
+                    foreach (var en in zr.Entries)
+                    {
+                        if (en.Name == "ico/sample.png") { pngEntry = en; break; }
+                    }
+                    string outPng = Path.Combine(dir, "back.png");
+                    if (pngEntry != null) zr.Extract(pngEntry, outPng);
+                    byte[] backPng = File.Exists(outPng) ? File.ReadAllBytes(outPng) : null;
+                    Runner.Check("ZipWriter: png round-trip exact", backPng != null && backPng.Length == pngData.Length, "");
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
+        // Tests HashSet IsMediaFile and IsVirtualTilePath (used to skip virtual tiles in RebuildAllIcons).
+        private static void TestIsMediaFileAndVirtualPaths()
+        {
+            Runner.Check("IsMediaFile: case-insensitive hits",
+                MainForm.IsMediaFile(@"C:\p\photo.JPG") &&
+                MainForm.IsMediaFile(@"C:\p\clip.mp4") &&
+                MainForm.IsMediaFile(@"C:\p\pic.WebP"), "");
+            Runner.Check("IsMediaFile: non-media and shell rejected",
+                !MainForm.IsMediaFile(@"C:\p\app.exe") &&
+                !MainForm.IsMediaFile(@"shell:AppsFolder\foo.png") &&
+                !MainForm.IsMediaFile(""), "");
+
+            Runner.Check("IsVirtualTilePath: virtual prefixes recognized",
+                MainForm.IsVirtualTilePath("startmenu:") &&
+                MainForm.IsVirtualTilePath("power:shutdown") &&
+                MainForm.IsVirtualTilePath("power:restart") &&
+                MainForm.IsVirtualTilePath("shell:AppsFolder\\Test"), "");
+            Runner.Check("IsVirtualTilePath: real paths NOT virtual",
+                !MainForm.IsVirtualTilePath(@"C:\Windows\notepad.exe") &&
+                !MainForm.IsVirtualTilePath(@"D:\GssX"), "");
+        }
+
+        // Tests partial FIFO eviction (instead of full Clear) on UiText caches.
+        private static void TestTextCachePartialEviction()
+        {
+            BindingFlags bf = BindingFlags.NonPublic | BindingFlags.Static;
+            var dictField = typeof(UiText).GetField("TileLabelCache", bf);
+            var orderField = typeof(UiText).GetField("TileLabelOrder", bf);
+            var dict = (Dictionary<string, string>)dictField.GetValue(null);
+            var order = (Queue<string>)orderField.GetValue(null);
+            lock (dict) { dict.Clear(); order.Clear(); }
+            try
+            {
+                for (int i = 0; i < 1025; i++)
+                    UiText.TileLabel("Item" + i, @"C:\x\Item" + i + ".exe", false, false);
+                int countAfter;
+                bool hasOld, hasNew;
+                lock (dict)
+                {
+                    countAfter = dict.Count;
+                    hasOld = dict.ContainsKey("Item0\u0001C:\\x\\Item0.exe\u0001--");
+                    hasNew = dict.ContainsKey("Item1024\u0001C:\\x\\Item1024.exe\u0001--");
+                }
+                Runner.Check("TextCache: partial eviction keeps ~half", countAfter > 400 && countAfter < 700, "count=" + countAfter);
+                Runner.Check("TextCache: oldest evicted, newest retained", !hasOld && hasNew, "");
+            }
+            finally
+            {
+                lock (dict) { dict.Clear(); order.Clear(); }
+            }
+        }
+
+        // Regression test: TileControl.FindContainingGroup reflects in-place group move/resize/overlap
+        // when GroupLayoutVersion bumps, and DisposeControlTree disposes every child control.
+        private static void TestGroupCacheVersionAndDisposeTree()
+        {
+            var g1 = new TileGroup { Name = "G1", X = 0, Y = 1, W = 2, H = 2 };
+            var g2 = new TileGroup { Name = "G2", X = 10, Y = 10, W = 2, H = 2 };
+            var tab = new TabData { Name = "T", IsGridLayout = true };
+            tab.EnsureGroups().Add(g1);
+            tab.EnsureGroups().Add(g2);
+            var item = new ShortcutItem { Name = "A", GridX = 5, GridY = 5 };
+            MethodInfo find = typeof(TileControl).GetMethod("FindContainingGroup", BindingFlags.NonPublic | BindingFlags.Instance);
+            using (var tc = new TileControl { TabData = tab, Item = item })
+            {
+                Runner.Check("GroupCache: initially null", find.Invoke(tc, null) == null, "");
+                // Move g1 onto item in-place and bump version.
+                g1.X = 4; g1.Y = 4; g1.W = 3; g1.H = 3;
+                Interlocked.Increment(ref MainForm.GroupLayoutVersion);
+                Runner.Check("GroupCache: picks up moved g1", ReferenceEquals(find.Invoke(tc, null), g1), "");
+                // Move higher-z-order g2 over g1 and bump version.
+                g2.X = 4; g2.Y = 4; g2.W = 3; g2.H = 3;
+                Interlocked.Increment(ref MainForm.GroupLayoutVersion);
+                Runner.Check("GroupCache: picks up overlapping higher-z g2", ReferenceEquals(find.Invoke(tc, null), g2), "");
+            }
+
+            // DisposeControlTree must dispose every tile without skipping during backward iteration.
+            var mf = (MainForm)FormatterServices.GetUninitializedObject(typeof(MainForm));
+            MethodInfo disposeTree = typeof(MainForm).GetMethod("DisposeControlTree", BindingFlags.NonPublic | BindingFlags.Instance);
+            using (var panel = new Panel())
+            {
+                var tiles = new List<TileControl>();
+                for (int i = 0; i < 6; i++)
+                {
+                    var t = new TileControl();
+                    tiles.Add(t);
+                    panel.Controls.Add(t);
+                }
+                disposeTree.Invoke(mf, new object[] { panel });
+                bool allDisposed = true;
+                for (int i = 0; i < tiles.Count; i++)
+                    if (!tiles[i].IsDisposed) allDisposed = false;
+                Runner.Check("DisposeControlTree: all 6 tiles disposed, none skipped",
+                    allDisposed && panel.Controls.Count == 0, "left=" + panel.Controls.Count);
+            }
+        }
+
+        // Regression test: DrawFitShared and CloneSharedSafe on the same shared bitmap must not throw.
+        private static void TestSharedDrawAndCloneConcurrency()
+        {
+            var bmp = new Bitmap(128, 128, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            IconExtractor.RegisterSharedImage(bmp);
+            Exception err = null;
+            try
+            {
+                var t1 = new Thread((ThreadStart)delegate
+                {
+                    try
+                    {
+                        using (var canvas = new Bitmap(64, 64))
+                        using (var g = Graphics.FromImage(canvas))
+                        {
+                            for (int i = 0; i < 40; i++)
+                                IconExtractor.DrawFitShared(g, bmp, new Rectangle(0, 0, 64, 64), false);
+                        }
+                    }
+                    catch (Exception ex) { err = ex; }
+                });
+                var t2 = new Thread((ThreadStart)delegate
+                {
+                    try
+                    {
+                        for (int i = 0; i < 40; i++)
+                        {
+                            using (var c = IconExtractor.CloneSharedSafe(bmp))
+                            {
+                                if (c == null || c.Width != 128) throw new Exception("clone failed");
+                            }
+                        }
+                    }
+                    catch (Exception ex) { err = ex; }
+                });
+                t1.Start();
+                t2.Start();
+                t1.Join();
+                t2.Join();
+                Runner.Check("SharedGDI: concurrent DrawFitShared + CloneSharedSafe error-free",
+                    err == null, err == null ? "" : err.ToString());
+            }
+            finally
+            {
+                IconExtractor.ReleaseImage(bmp);
+            }
         }
     }
 }

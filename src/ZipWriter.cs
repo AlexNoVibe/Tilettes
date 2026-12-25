@@ -85,47 +85,64 @@ namespace WinPanel
             }
         }
 
+        private static readonly HashSet<string> AlreadyCompressedExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".zip", ".7z", ".rar",
+            ".gz", ".bz2", ".xz", ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".webm"
+        };
+
+        internal static bool ShouldSkipDeflate(string entryName)
+        {
+            if (string.IsNullOrEmpty(entryName)) return false;
+            string ext = Path.GetExtension(entryName);
+            return !string.IsNullOrEmpty(ext) && AlreadyCompressedExts.Contains(ext);
+        }
+
         private static void WriteEntry(Stream fs, string entryName, string sourcePath, List<Entry> entries)
         {
             byte[] data = File.ReadAllBytes(sourcePath);
             uint crc = Crc32(data, data.Length);
 
-            byte[] nameBytes = System.Text.Encoding.UTF8.GetBytes(entryName.Replace('\\', '/'));
+            string normName = entryName.Replace('\\', '/');
+            byte[] nameBytes = System.Text.Encoding.UTF8.GetBytes(normName);
             long offset = fs.Position;
 
             var e = new Entry();
-            e.Name = entryName.Replace('\\', '/');
+            e.Name = normName;
             e.Offset = offset;
             e.Crc = crc;
             e.Uncompressed = data.Length;
 
-            using (var ms = new MemoryStream())
+            byte[] compressed = null;
+            bool deflate = false;
+            if (data.Length > 0 && !ShouldSkipDeflate(normName))
             {
-                using (var ds = new DeflateStream(ms, CompressionMode.Compress, true))
+                using (var ms = new MemoryStream())
                 {
-                    ds.Write(data, 0, data.Length);
+                    using (var ds = new DeflateStream(ms, CompressionMode.Compress, true))
+                    {
+                        ds.Write(data, 0, data.Length);
+                    }
+                    compressed = ms.ToArray();
+                    deflate = compressed.Length < data.Length;
                 }
-                byte[] compressed = ms.ToArray();
-                e.Compressed = compressed.Length;
-
-                bool deflate = compressed.Length < data.Length;
-                if (!deflate) e.Compressed = data.Length; // stored
-
-                BinaryWriter w = new BinaryWriter(fs);
-                w.Write(0x04034b50u);            // local file header signature
-                w.Write((ushort)20);             // version needed
-                w.Write((ushort)0x0800);         // flags: UTF-8 names
-                w.Write((ushort)(deflate ? (ushort)8 : (ushort)0)); // method
-                w.Write((ushort)0); w.Write((ushort)0);             // time, date
-                w.Write(crc);
-                w.Write((uint)e.Compressed);
-                w.Write((uint)e.Uncompressed);
-                w.Write((ushort)nameBytes.Length);
-                w.Write((ushort)0);              // extra len
-                w.Write(nameBytes);
-                if (deflate) w.Write(compressed); else w.Write(data);
-                w.Flush();
             }
+            e.Compressed = deflate ? compressed.Length : data.Length;
+
+            BinaryWriter w = new BinaryWriter(fs);
+            w.Write(0x04034b50u);            // local file header signature
+            w.Write((ushort)20);             // version needed
+            w.Write((ushort)0x0800);         // flags: UTF-8 names
+            w.Write((ushort)(deflate ? (ushort)8 : (ushort)0)); // method
+            w.Write((ushort)0); w.Write((ushort)0);             // time, date
+            w.Write(crc);
+            w.Write((uint)e.Compressed);
+            w.Write((uint)e.Uncompressed);
+            w.Write((ushort)nameBytes.Length);
+            w.Write((ushort)0);              // extra len
+            w.Write(nameBytes);
+            if (deflate) w.Write(compressed); else w.Write(data);
+            w.Flush();
             entries.Add(e);
         }
 

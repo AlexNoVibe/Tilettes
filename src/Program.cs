@@ -26,6 +26,139 @@ namespace WinPanel
         // on startup and on each settings change; now only the active tab is built
         // and the rest render on their first activation.
         private readonly HashSet<TabData> renderedTabs = new HashSet<TabData>();
+        private readonly LinkedList<TabData> renderedTabOrder = new LinkedList<TabData>();
+        private const int MaxCachedRenderedTabs = 3;
+        private System.Windows.Forms.Timer idleTrimTimer;
+        private System.Windows.Forms.Timer activeTabSaveTimer;
+        private bool activeTabSaveDirty;
+        private static volatile bool isAnyDragging;
+        internal static bool IsAnyDragging { get { return isAnyDragging; } }
+        internal static int GroupLayoutVersion;
+        private static readonly object SharedFailIconGate = new object();
+        private static Image sharedFailIcon;
+
+        internal static bool IsVirtualTilePath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            return path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(path, StartMenuPath, StringComparison.OrdinalIgnoreCase) ||
+                   IsPowerTilePath(path);
+        }
+
+        private static Image AcquireSharedFailIcon()
+        {
+            lock (SharedFailIconGate)
+            {
+                if (sharedFailIcon == null)
+                {
+                    try
+                    {
+                        sharedFailIcon = SystemIcons.Application.ToBitmap();
+                        IconExtractor.RegisterSharedImage(sharedFailIcon);
+                    }
+                    catch { return null; }
+                }
+                return IconExtractor.AcquireSharedImage(sharedFailIcon);
+            }
+        }
+
+        private void ScheduleActiveTabSave()
+        {
+            activeTabSaveDirty = true;
+            if (activeTabSaveTimer == null)
+            {
+                activeTabSaveTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+                activeTabSaveTimer.Tick += (s, e) => FlushPendingActiveTabSave();
+            }
+            activeTabSaveTimer.Stop();
+            activeTabSaveTimer.Start();
+        }
+
+        private void FlushPendingActiveTabSave()
+        {
+            if (activeTabSaveTimer != null)
+            {
+                try { activeTabSaveTimer.Stop(); } catch { }
+            }
+            if (!activeTabSaveDirty) return;
+            activeTabSaveDirty = false;
+            try { if (settings != null && !string.IsNullOrEmpty(settingsPath)) settings.Save(settingsPath); }
+            catch { }
+        }
+
+        private void ScheduleIdleTrim()
+        {
+            if (idleTrimTimer == null)
+            {
+                idleTrimTimer = new System.Windows.Forms.Timer { Interval = 60000 };
+                idleTrimTimer.Tick += (s, e) =>
+                {
+                    try { idleTrimTimer.Stop(); } catch { }
+                    if (!this.IsDisposed && (!this.Visible || this.WindowState == FormWindowState.Minimized))
+                        RunIdleTrim();
+                };
+            }
+            idleTrimTimer.Stop();
+            idleTrimTimer.Start();
+        }
+
+        private void CancelIdleTrim()
+        {
+            if (idleTrimTimer != null)
+            {
+                try { idleTrimTimer.Stop(); } catch { }
+            }
+        }
+
+        private void RunIdleTrim()
+        {
+            try
+            {
+                // Unload all rendered tabs except the active one while hidden in tray.
+                EvictInactiveRenderedTabs(1);
+                TrimMediaThumbCache(2L * 1024 * 1024);
+                UiText.TrimCaches();
+            }
+            catch { }
+        }
+
+        private void TouchRenderedTab(TabData td)
+        {
+            if (td == null) return;
+            renderedTabOrder.Remove(td);
+            renderedTabOrder.AddLast(td);
+        }
+
+        private void EvictInactiveRenderedTabs(int keepCount)
+        {
+            int limit = Math.Max(1, keepCount);
+            var node = renderedTabOrder.First;
+            while (renderedTabOrder.Count > limit && node != null)
+            {
+                var next = node.Next;
+                TabData candidate = node.Value;
+                if (!ReferenceEquals(candidate, activeTabData))
+                {
+                    Panel panel = null;
+                    foreach (var kv in tabDataByButton)
+                    {
+                        if (ReferenceEquals(kv.Value, candidate))
+                        {
+                            panelByButton.TryGetValue(kv.Key, out panel);
+                            break;
+                        }
+                    }
+                    if (panel != null && !panel.IsDisposed)
+                    {
+                        DisposeControlTree(panel);
+                        panel.Controls.Clear();
+                    }
+                    renderedTabs.Remove(candidate);
+                    renderedTabOrder.Remove(node);
+                }
+                node = next;
+            }
+        }
         private readonly Dictionary<Button, TabData> tabDataByButton = new Dictionary<Button, TabData>();
         private readonly Dictionary<Button, Panel> panelByButton = new Dictionary<Button, Panel>();
         private TextBox panelSearchBox;
@@ -673,6 +806,16 @@ namespace WinPanel
                     try { folderIdleTimer.Stop(); folderIdleTimer.Dispose(); } catch { }
                     folderIdleTimer = null;
                 }
+                if (idleTrimTimer != null)
+                {
+                    try { idleTrimTimer.Stop(); idleTrimTimer.Dispose(); } catch { }
+                    idleTrimTimer = null;
+                }
+                if (activeTabSaveTimer != null)
+                {
+                    try { activeTabSaveTimer.Stop(); activeTabSaveTimer.Dispose(); } catch { }
+                    activeTabSaveTimer = null;
+                }
                 if (iconTimer != null)
                 {
                     iconTimer.Stop();
@@ -690,6 +833,7 @@ namespace WinPanel
                 trayIcon.Visible = false;
                 trayIcon.Dispose();
                 if (appIcon != null) appIcon.Dispose();
+                FlushPendingActiveTabSave();
                 Records.FlushPendingSave();
                 SearchHistoryStore.FlushPendingSave();
                 FlushPendingIconFails();
@@ -1378,7 +1522,7 @@ namespace WinPanel
                     {
                         items++;
                         string p = it.Path;
-                        if (!string.IsNullOrEmpty(p) && !p.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+                        if (!string.IsNullOrEmpty(p) && !IsVirtualTilePath(p))
                         {
                             bool ok;
                             try { ok = Directory.Exists(p) || File.Exists(p); }
@@ -1762,19 +1906,26 @@ namespace WinPanel
                 if (settings.MinimizeToTray)
                 {
                     e.Cancel = true;
+                    FlushPendingActiveTabSave();
+                    Records.FlushPendingSave();
                     this.Hide();
+                    ScheduleIdleTrim();
                     try { trayIcon.Visible = true; } catch { }
                 }
                 else
                 {
                     e.Cancel = true;
+                    FlushPendingActiveTabSave();
+                    Records.FlushPendingSave();
                     this.WindowState = FormWindowState.Minimized;
+                    ScheduleIdleTrim();
                 }
             }
         }
 
         private void RestoreWindow()
         {
+            CancelIdleTrim();
             // The pinned "open tab on show" setting: every show lands on the
             // chosen tab, the switch happens while the window is still hidden.
             ActivateStartupTab();
@@ -4205,7 +4356,10 @@ namespace WinPanel
                 if (activeTabData == startTab && activeLayoutPanel != null)
                     RenderCurrentFolder(activeLayoutPanel, startTab);
                 else
+                {
                     renderedTabs.Remove(startTab); // re-render lazily on next activation
+                    renderedTabOrder.Remove(startTab);
+                }
             }
             catch (Exception ex) { AppLog.Write("EnsureRealStartTile", ex); }
         }
@@ -4331,7 +4485,10 @@ namespace WinPanel
                                 && GetForegroundWindow() == this.Handle;
                 if (isActive)
                 {
+                    FlushPendingActiveTabSave();
+                    Records.FlushPendingSave();
                     this.Hide();
+                    ScheduleIdleTrim();
                 }
                 else
                 {
@@ -4452,7 +4609,7 @@ namespace WinPanel
 
         // Photo/video extensions that get a live shell preview (photo itself /
         // video frame) instead of the generic file icon.
-        private static readonly string[] MediaExtensions =
+        private static readonly HashSet<string> MediaExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".tif", ".tiff",
             ".jfif", ".heic", ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".m4v",
@@ -4464,8 +4621,8 @@ namespace WinPanel
             try
             {
                 if (string.IsNullOrEmpty(path) || ShellItemApi.IsShellPath(path)) return false;
-                string ext = Path.GetExtension(path).ToLowerInvariant();
-                foreach (var e in MediaExtensions) if (ext == e) return true;
+                string ext = Path.GetExtension(path);
+                return !string.IsNullOrEmpty(ext) && MediaExtensions.Contains(ext);
             }
             catch { }
             return false;
@@ -4624,23 +4781,65 @@ namespace WinPanel
                 FolderNoThumb.Remove(FolderNoThumbOrder.Dequeue());
         }
 
-        // Session memory of finished media thumbnails, keyed exactly like the
-        // disk cache (path + mtime + size). Masters are stored here; callers
-        // always receive their own clone. FIFO eviction past the cap.
+        // Session memory of finished media thumbnails with LRU order and both
+        // count and byte budgets. Background callers get owned clones; UI callers
+        // may use MediaThumbAcquire + IconExtractor.ReleaseImage to avoid cloning.
+        private class MediaThumbEntry
+        {
+            public Image Img;
+            public long Bytes;
+            public LinkedListNode<string> Node;
+        }
         private static readonly object MediaThumbGate = new object();
-        private static readonly Dictionary<string, Image> MediaThumbCache = new Dictionary<string, Image>();
-        private static readonly Queue<string> MediaThumbOrder = new Queue<string>();
+        private static readonly Dictionary<string, MediaThumbEntry> MediaThumbCache = new Dictionary<string, MediaThumbEntry>();
+        private static readonly LinkedList<string> MediaThumbLru = new LinkedList<string>();
+        private static long mediaThumbBytes;
         private const int MediaThumbCacheCap = 256;
+        private const long MediaThumbMaxBytes = 6L * 1024 * 1024;
+
+        private static void TouchMediaThumbLocked(MediaThumbEntry e)
+        {
+            if (e.Node != null && e.Node.List == MediaThumbLru)
+            {
+                MediaThumbLru.Remove(e.Node);
+                MediaThumbLru.AddLast(e.Node);
+            }
+        }
 
         private static Image MediaThumbGet(string key)
         {
             if (string.IsNullOrEmpty(key)) return null;
+            Image dead = null;
             lock (MediaThumbGate)
             {
-                Image hit;
+                MediaThumbEntry hit;
                 if (!MediaThumbCache.TryGetValue(key, out hit)) return null;
-                try { return (Image)hit.Clone(); }
-                catch { MediaThumbCache.Remove(key); try { hit.Dispose(); } catch { } return null; }
+                TouchMediaThumbLocked(hit);
+                try { return IconExtractor.CloneSharedSafe(hit.Img); }
+                catch
+                {
+                    MediaThumbCache.Remove(key);
+                    mediaThumbBytes -= hit.Bytes;
+                    if (hit.Node != null && hit.Node.List == MediaThumbLru) MediaThumbLru.Remove(hit.Node);
+                    dead = hit.Img;
+                }
+            }
+            if (dead != null && IconExtractor.ReleaseSharedAndCheckDispose(dead))
+            {
+                try { dead.Dispose(); } catch { }
+            }
+            return null;
+        }
+
+        private static Image MediaThumbAcquire(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return null;
+            lock (MediaThumbGate)
+            {
+                MediaThumbEntry hit;
+                if (!MediaThumbCache.TryGetValue(key, out hit) || hit.Img == null) return null;
+                TouchMediaThumbLocked(hit);
+                return IconExtractor.AcquireSharedImage(hit.Img);
             }
         }
 
@@ -4649,24 +4848,94 @@ namespace WinPanel
         private static Image MediaThumbPut(string key, Image img)
         {
             if (img == null || string.IsNullOrEmpty(key)) return img;
+            long bytes = IconExtractor.EstimateImageBytes(img);
+            List<Image> toDispose = null;
+            Image clone = null;
             lock (MediaThumbGate)
             {
-                if (!MediaThumbCache.ContainsKey(key)) MediaThumbOrder.Enqueue(key);
-                Image old;
-                if (MediaThumbCache.TryGetValue(key, out old)) { try { old.Dispose(); } catch { } }
-                MediaThumbCache[key] = img;
-                while (MediaThumbCache.Count > MediaThumbCacheCap && MediaThumbOrder.Count > 0)
+                MediaThumbEntry old;
+                bool sameImg = false;
+                if (MediaThumbCache.TryGetValue(key, out old))
                 {
-                    string staleKey = MediaThumbOrder.Dequeue();
-                    Image stale;
+                    sameImg = ReferenceEquals(old.Img, img);
+                    mediaThumbBytes -= old.Bytes;
+                    if (old.Node != null && old.Node.List == MediaThumbLru) MediaThumbLru.Remove(old.Node);
+                    if (!sameImg && IconExtractor.ReleaseSharedAndCheckDispose(old.Img))
+                    {
+                        if (toDispose == null) toDispose = new List<Image>();
+                        toDispose.Add(old.Img);
+                    }
+                }
+                if (!sameImg) IconExtractor.RegisterSharedImage(img);
+                var node = MediaThumbLru.AddLast(key);
+                MediaThumbCache[key] = new MediaThumbEntry { Img = img, Bytes = bytes, Node = node };
+                mediaThumbBytes += bytes;
+                try { clone = IconExtractor.CloneSharedSafe(img); }
+                catch
+                {
+                    MediaThumbEntry rem;
+                    if (MediaThumbCache.TryGetValue(key, out rem))
+                    {
+                        MediaThumbCache.Remove(key);
+                        mediaThumbBytes -= rem.Bytes;
+                        if (rem.Node != null && rem.Node.List == MediaThumbLru) MediaThumbLru.Remove(rem.Node);
+                        if (IconExtractor.ReleaseSharedAndCheckDispose(rem.Img))
+                        {
+                            if (toDispose == null) toDispose = new List<Image>();
+                            toDispose.Add(rem.Img);
+                        }
+                    }
+                    clone = null;
+                }
+                while ((MediaThumbCache.Count > MediaThumbCacheCap || mediaThumbBytes > MediaThumbMaxBytes) && MediaThumbLru.Count > 1)
+                {
+                    string staleKey = MediaThumbLru.First.Value;
+                    MediaThumbLru.RemoveFirst();
+                    MediaThumbEntry stale;
                     if (MediaThumbCache.TryGetValue(staleKey, out stale))
                     {
                         MediaThumbCache.Remove(staleKey);
-                        try { stale.Dispose(); } catch { }
+                        mediaThumbBytes -= stale.Bytes;
+                        if (IconExtractor.ReleaseSharedAndCheckDispose(stale.Img))
+                        {
+                            if (toDispose == null) toDispose = new List<Image>();
+                            toDispose.Add(stale.Img);
+                        }
                     }
                 }
-                try { return (Image)img.Clone(); }
-                catch { MediaThumbCache.Remove(key); try { img.Dispose(); } catch { } return null; }
+            }
+            if (toDispose != null)
+            {
+                for (int i = 0; i < toDispose.Count; i++) { try { toDispose[i].Dispose(); } catch { } }
+            }
+            return clone;
+        }
+
+        private static void TrimMediaThumbCache(long targetMaxBytes)
+        {
+            List<Image> toDispose = null;
+            lock (MediaThumbGate)
+            {
+                while (mediaThumbBytes > targetMaxBytes && MediaThumbLru.Count > 0)
+                {
+                    string staleKey = MediaThumbLru.First.Value;
+                    MediaThumbLru.RemoveFirst();
+                    MediaThumbEntry stale;
+                    if (MediaThumbCache.TryGetValue(staleKey, out stale))
+                    {
+                        MediaThumbCache.Remove(staleKey);
+                        mediaThumbBytes -= stale.Bytes;
+                        if (IconExtractor.ReleaseSharedAndCheckDispose(stale.Img))
+                        {
+                            if (toDispose == null) toDispose = new List<Image>();
+                            toDispose.Add(stale.Img);
+                        }
+                    }
+                }
+            }
+            if (toDispose != null)
+            {
+                for (int i = 0; i < toDispose.Count; i++) { try { toDispose[i].Dispose(); } catch { } }
             }
         }
 
@@ -4894,7 +5163,7 @@ namespace WinPanel
         private static readonly Dictionary<string, IconFailEntry> IconFailMemo =
             new Dictionary<string, IconFailEntry>(StringComparer.OrdinalIgnoreCase);
         private static readonly Queue<string> IconFailOrder = new Queue<string>();
-        private static readonly int[] IconFailRetryMinutes = { 5, 120 };
+        internal static readonly int[] IconFailRetryMinutes = { 1, 15 };
         // Lifetime probe limits per class: a missing target gets the initial
         // probe plus one more on the next start; a missing drive gets the
         // initial probe plus one per scheduled retry.
@@ -5193,14 +5462,22 @@ namespace WinPanel
         // the old images for the rest of the session.
         internal static void ResetPreviewCaches()
         {
+            List<Image> toDispose = null;
             lock (MediaThumbGate)
             {
-                foreach (var img in MediaThumbCache.Values)
+                toDispose = new List<Image>(MediaThumbCache.Count);
+                foreach (var e in MediaThumbCache.Values)
                 {
-                    if (img != null) { try { img.Dispose(); } catch { } }
+                    if (e != null && e.Img != null && IconExtractor.ReleaseSharedAndCheckDispose(e.Img))
+                        toDispose.Add(e.Img);
                 }
                 MediaThumbCache.Clear();
-                MediaThumbOrder.Clear();
+                MediaThumbLru.Clear();
+                mediaThumbBytes = 0;
+            }
+            if (toDispose != null)
+            {
+                for (int i = 0; i < toDispose.Count; i++) { try { toDispose[i].Dispose(); } catch { } }
             }
             lock (FolderNoThumb) { FolderNoThumb.Clear(); FolderNoThumbOrder.Clear(); }
             lock (FolderComposeGate) { FolderComposeMemo.Clear(); FolderComposeOrder.Clear(); }
@@ -5212,23 +5489,23 @@ namespace WinPanel
         // them in from the extraction queue (the flicker on every move).
         internal static bool TryGetCachedIconForItem(ShortcutItem item, out Image img)
         {
+            return TryGetCachedIconForItem(item, false, false, out img);
+        }
+
+        internal static bool TryGetCachedIconForItem(ShortcutItem item, bool isChild, bool acquireForUi, out Image img)
+        {
             img = null;
             try
             {
                 if (item == null) return false;
-                // Custom icon first: the session cache and iconcache\ answer
-                // without a single probe of the custom file - once an icon is
-                // cached, nothing re-checks it (the manual rebuild refreshes).
-                // The memoized existence check only runs on a cache miss, to
-                // decide whether queueing is worth it; a missing custom file
-                // falls through to the type icon and the main chain.
                 if (!string.IsNullOrEmpty(item.CustomIconPath))
                 {
-                    if (IconExtractor.TryGetCachedAny(item.CustomIconPath, out img)) return true;
-                    if (FileExistsMemoized(item.CustomIconPath)) return false; // exists - the queue loads it
+                    bool hitAny = acquireForUi
+                        ? IconExtractor.TryAcquireCachedAny(item.CustomIconPath, out img)
+                        : IconExtractor.TryGetCachedAny(item.CustomIconPath, out img);
+                    if (hitAny) return true;
+                    if (FileExistsMemoized(item.CustomIconPath)) return false;
                 }
-                // Built-in virtual tiles are already rendered and cached in memory
-                // (checked before IconFailSleeps to match LoadIconForItem).
                 if (string.Equals(item.Path, StartMenuPath, StringComparison.OrdinalIgnoreCase))
                 {
                     img = GetStartMenuIcon();
@@ -5242,19 +5519,17 @@ namespace WinPanel
                 string typeIcon = FileTypes.GetIconForPath(item.Path);
                 if (!string.IsNullOrEmpty(typeIcon))
                 {
-                    if (IconExtractor.TryGetCachedAny(typeIcon, out img)) return true;
-                    if (FileExistsMemoized(typeIcon)) return false; // exists - the queue loads it
+                    bool hitType = acquireForUi
+                        ? IconExtractor.TryAcquireCachedAny(typeIcon, out img)
+                        : IconExtractor.TryGetCachedAny(typeIcon, out img);
+                    if (hitType) return true;
+                    if (FileExistsMemoized(typeIcon)) return false;
                 }
-                // A remembered extraction failure answers synchronously with the
-                // same SystemIcons.Application fallback the chain would produce,
-                // without queueing anything.
                 if (IconFailSleeps(item.Path))
                 {
-                    try { img = SystemIcons.Application.ToBitmap(); } catch { img = null; }
+                    img = acquireForUi ? AcquireSharedFailIcon() : (Image)SystemIcons.Application.ToBitmap();
                     return img != null;
                 }
-                // Media and folder previews: serve directly from session memory when
-                // already extracted so tab switches stay instant with cold=0.
                 bool isMedia = IsMediaFile(item.Path);
                 bool isFolder = item.IsFolder || IsFolderPathCached(item.Path);
                 if (isMedia || isFolder)
@@ -5263,19 +5538,40 @@ namespace WinPanel
                     if (!string.IsNullOrEmpty(p))
                     {
                         string low = p.ToLowerInvariant();
-                        img = MediaThumbGet("mediathumb|" + low + "|256");
+                        if (isChild)
+                        {
+                            img = acquireForUi
+                                ? MediaThumbAcquire("mediathumb|" + low + "|48")
+                                : MediaThumbGet("mediathumb|" + low + "|48");
+                            if (img != null) return true;
+                        }
+                        img = acquireForUi
+                            ? MediaThumbAcquire("mediathumb|" + low + "|256")
+                            : MediaThumbGet("mediathumb|" + low + "|256");
                         if (img != null) return true;
-                        img = MediaThumbGet("mediathumb|" + low + "|96");
+                        img = acquireForUi
+                            ? MediaThumbAcquire("mediathumb|" + low + "|96")
+                            : MediaThumbGet("mediathumb|" + low + "|96");
                         if (img != null) return true;
                         if (isFolder && !ShellItemApi.IsShellPath(p))
                         {
-                            img = MediaThumbGet("foldershell|" + low);
+                            img = acquireForUi
+                                ? MediaThumbAcquire("foldershell|" + low)
+                                : MediaThumbGet("foldershell|" + low);
                             if (img != null) return true;
                         }
                     }
                     return false;
                 }
-                return IconExtractor.TryGetCachedAuto(item.Path, true, out img);
+                if (isChild)
+                {
+                    return acquireForUi
+                        ? IconExtractor.TryAcquireCachedAuto(item.Path, false, out img)
+                        : IconExtractor.TryGetCachedAuto(item.Path, false, out img);
+                }
+                return acquireForUi
+                    ? IconExtractor.TryAcquireCachedAuto(item.Path, true, out img)
+                    : IconExtractor.TryGetCachedAuto(item.Path, true, out img);
             }
             catch { img = null; return false; }
         }
@@ -5572,23 +5868,23 @@ namespace WinPanel
                         AppLog.Write("LoadTileIcon: no icon extracted for " +
                                      (item != null ? item.Path : "(null item)") + " (" + tail + ")");
                 }
-                if (img == null) { try { img = SystemIcons.Application.ToBitmap(); } catch { } }
+                if (img == null) img = AcquireSharedFailIcon();
                 try
                 {
-                    if (tile.IsDisposed) { if (img != null) img.Dispose(); return; }
+                    if (tile.IsDisposed) { IconExtractor.ReleaseImage(img); return; }
                     tile.BeginInvoke((MethodInvoker)delegate
                     {
-                        if (tile.IsDisposed) { if (img != null) img.Dispose(); return; }
+                        if (tile.IsDisposed) { IconExtractor.ReleaseImage(img); return; }
                         try
                         {
-                            if (tile.IconImage != null) tile.IconImage.Dispose();
+                            if (tile.IconImage != null) IconExtractor.ReleaseImage(tile.IconImage);
                             tile.IconImage = img;
                             tile.Invalidate();
                         }
-                        catch { if (img != null) try { img.Dispose(); } catch { } }
+                        catch { IconExtractor.ReleaseImage(img); }
                     });
                 }
-                catch { if (img != null) try { img.Dispose(); } catch { } }
+                catch { IconExtractor.ReleaseImage(img); }
             }, slow);
         }
 
@@ -5639,7 +5935,7 @@ namespace WinPanel
                 try
                 {
                     bool cfolder = child.IsFolder || IsFolderPathCached(child.Path) ||
-                                   Directory.Exists(child.Path ?? "");
+                                   (IconExtractor.IsNetworkPath(child.Path) && Directory.Exists(child.Path ?? ""));
                     if (!string.IsNullOrEmpty(child.CustomIconPath) && File.Exists(child.CustomIconPath))
                         bimg = IconExtractor.LoadAny(child.CustomIconPath);
                     else if (IconFailSleeps(child.Path))
@@ -5655,11 +5951,13 @@ namespace WinPanel
                             bimg = IconExtractor.LoadAny(typeIcon);
                         else
                         {
-                            bimg = LoadMediaThumbnail(child.Path, 96, cfolder);
+                            // Mini-grid child tiles draw at ~16-24px: 48x48 saves ~28x RAM
+                            // and disk cache size compared to 256x256 jumbo icons.
+                            bimg = LoadMediaThumbnail(child.Path, 48, cfolder);
                             if (bimg == null && cfolder)
                                 bimg = GetFolderIconImage();
                             if (bimg == null)
-                                bimg = IconExtractor.GetIconAuto(child.Path, true);
+                                bimg = IconExtractor.GetIconAuto(child.Path, false);
                         }
                     }
                 }
@@ -5671,24 +5969,24 @@ namespace WinPanel
                         AppLog.Write("LoadFolderChildIcon: icon recovered for " + childPath);
                 }
                 else RememberIconFail(childPath);
-                if (bimg == null) { try { bimg = SystemIcons.Application.ToBitmap(); } catch { } }
+                if (bimg == null) bimg = AcquireSharedFailIcon();
                 try
                 {
-                    if (tile.IsDisposed) { if (bimg != null) bimg.Dispose(); return; }
+                    if (tile.IsDisposed) { IconExtractor.ReleaseImage(bimg); return; }
                     tile.BeginInvoke((MethodInvoker)delegate
                     {
-                        if (tile.IsDisposed || index >= tile.ChildIcons.Count) { if (bimg != null) bimg.Dispose(); return; }
+                        if (tile.IsDisposed || index >= tile.ChildIcons.Count) { IconExtractor.ReleaseImage(bimg); return; }
                         try
                         {
                             var old = tile.ChildIcons[index];
-                            if (old != null) old.Dispose();
+                            if (old != null) IconExtractor.ReleaseImage(old);
                             tile.ChildIcons[index] = bimg;
                             tile.Invalidate();
                         }
-                        catch { if (bimg != null) try { bimg.Dispose(); } catch { } }
+                        catch { IconExtractor.ReleaseImage(bimg); }
                     });
                 }
-                catch { if (bimg != null) try { bimg.Dispose(); } catch { } }
+                catch { IconExtractor.ReleaseImage(bimg); }
             }, slow);
         }
 
@@ -7261,6 +7559,7 @@ namespace WinPanel
             DisposeControlTree(tabBar);
             DisposeControlTree(rightPanel);
             renderedTabs.Clear();
+            renderedTabOrder.Clear();
             tabBar.Controls.Clear();
             rightPanel.Controls.Clear();
             contentPanel.Controls.Clear();
@@ -7806,7 +8105,7 @@ namespace WinPanel
                 if (settings.KeepActiveTab && !string.Equals(settings.ActiveTab, td.Name, StringComparison.Ordinal))
                 {
                     settings.ActiveTab = td.Name;
-                    try { settings.Save(settingsPath); } catch { }
+                    ScheduleActiveTabSave();
                 }
                 // Leaving a tab while inside a folder (same-window navigation)
                 // must not hang the folder view on return: the tab always opens
@@ -7815,12 +8114,19 @@ namespace WinPanel
                 {
                     tabNavigations[td].Clear();
                     renderedTabs.Remove(td); // force the root re-render below
+                    renderedTabOrder.Remove(td);
                 }
             }
             // Lazy rendering: build this tab's tiles on its first activation. The
             // panel is visible now, so the layout has real bounds to work with.
-            if (td != null && !renderedTabs.Contains(td))
-                RenderCurrentFolder(layoutPanels[tabBtn], td);
+            if (td != null)
+            {
+                if (!renderedTabs.Contains(td))
+                    RenderCurrentFolder(layoutPanels[tabBtn], td);
+                else
+                    TouchRenderedTab(td);
+                EvictInactiveRenderedTabs(MaxCachedRenderedTabs);
+            }
         }
 
         // The "open tab on show" setting (empty = classic remember-last
@@ -7974,14 +8280,9 @@ namespace WinPanel
 
         private void DisposeControlTree(Control root)
         {
-            foreach (Control c in root.Controls)
+            for (int i = root.Controls.Count - 1; i >= 0; i--)
             {
-                var tc = c as TileControl;
-                if (tc != null)
-                {
-                    if (tc.IconImage != null) tc.IconImage.Dispose();
-                    foreach (var img in tc.ChildIcons) if (img != null) img.Dispose();
-                }
+                Control c = root.Controls[i];
                 if (c.ContextMenu != null)
                 {
                     var cm = c.ContextMenu;
@@ -7989,6 +8290,8 @@ namespace WinPanel
                     try { cm.Dispose(); } catch { }
                 }
                 DisposeControlTree(c);
+                // TileControl.Dispose releases IconImage and ChildIcons via
+                // IconExtractor.ReleaseImage (no double dispose here).
                 c.Dispose();
             }
         }
@@ -8111,6 +8414,7 @@ namespace WinPanel
         private void RenderCurrentFolder(Panel layoutPanel, TabData tabData)
         {
             renderedTabs.Add(tabData);
+            TouchRenderedTab(tabData);
             ClearMultiSelection();
             ClearGroupPreview();
             DisposeControlTree(layoutPanel);
@@ -8211,7 +8515,13 @@ namespace WinPanel
                             MainTextColor = textColor,
                             GetCols = () => Math.Max(1, settings.GridColumns),
                             GetRows = () => Math.Max(1, settings.GridRows),
-                            SaveAndRelayout = () => { records.Save(recordsPath); ReflowGridTiles(layoutPanel, tabData); layoutPanel.Invalidate(); },
+                            SaveAndRelayout = () =>
+                            {
+                                System.Threading.Interlocked.Increment(ref GroupLayoutVersion);
+                                records.SaveDebounced(recordsPath);
+                                ReflowGridTiles(layoutPanel, tabData);
+                                layoutPanel.Invalidate();
+                            },
                             DeleteAction = () => DeleteTileGroup(layoutPanel, tabData, grp),
                             InEditMode = () => editState == 2
                         };
@@ -9096,6 +9406,7 @@ namespace WinPanel
             Point origPos = dragTileStartPos;
 
             isDragging = false;
+            isAnyDragging = false;
             dragFiredState = false;
             draggingTile = null;
             draggingItem = null;
@@ -9197,7 +9508,7 @@ namespace WinPanel
                 Image cachedCustom;
                 if (!string.IsNullOrEmpty(item.CustomIconPath))
                 {
-                    if (IconExtractor.TryGetCachedAny(item.CustomIconPath, out cachedCustom))
+                    if (IconExtractor.TryAcquireCachedAny(item.CustomIconPath, out cachedCustom))
                         tile.IconImage = cachedCustom;
                     else if (FileExistsMemoized(item.CustomIconPath))
                         DispatchTileIcon(tile, item);
@@ -9210,7 +9521,7 @@ namespace WinPanel
                     var child = item.Children[i];
                     int idx = i;
                     Image cachedChild;
-                    if (TryGetCachedIconForItem(child, out cachedChild))
+                    if (TryGetCachedIconForItem(child, true, true, out cachedChild))
                         tile.ChildIcons[idx] = cachedChild;
                     else
                         DispatchFolderChildIcon(tile, child, idx);
@@ -9219,7 +9530,7 @@ namespace WinPanel
             else
             {
                 Image cachedIcon;
-                if (TryGetCachedIconForItem(item, out cachedIcon))
+                if (TryGetCachedIconForItem(item, false, true, out cachedIcon))
                 {
                     tile.IconImage = cachedIcon;
                 }
@@ -9235,6 +9546,7 @@ namespace WinPanel
                 {
                     if (isDragging) CancelActiveDrag();
                     isDragging = true;
+                    isAnyDragging = true;
                     dragFiredState = false;
                     dragStartPoint = e.Location;
                     dragTileStartPos = tile.Location;
@@ -9419,6 +9731,7 @@ namespace WinPanel
                     Rectangle dropRect = previewRect;
                     ClearGroupPreview();
                     isDragging = false;
+                    isAnyDragging = false;
                     dragFiredState = false;
                     draggingTile = null;
                     draggingItem = null;
@@ -9516,8 +9829,9 @@ namespace WinPanel
                             dropGroup.Y = Math.Max(1, dropRect.Y); // row 0 would clip the header line away
                             dropGroup.W = dropRect.Width;
                             dropGroup.H = dropRect.Height;
+                            System.Threading.Interlocked.Increment(ref GroupLayoutVersion);
                         }
-                        records.Save(recordsPath);
+                        records.SaveDebounced(recordsPath);
                         if (targetFolder != null)
                         {
                             // Item moved into a folder: rebuild so it leaves this view.
@@ -10847,7 +11161,7 @@ namespace WinPanel
                             try
                             {
                                 bool cfolder = cgroup || MainForm.IsFolderPathCached(cpath) ||
-                                               Directory.Exists(cpath ?? "");
+                                               (IconExtractor.IsNetworkPath(cpath) && Directory.Exists(cpath ?? ""));
                                 img = MainForm.LoadMediaThumbnail(cpath, 256, cfolder);
                                 if (img == null && cfolder)
                                     img = MainForm.GetFolderIconImage();
@@ -11986,13 +12300,22 @@ namespace WinPanel
                      ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         }
 
+        private static SolidBrush cachedPanelBgBrush;
+        private static Color cachedPanelBgColor;
+
         protected override void OnPaintBackground(PaintEventArgs e)
         {
             // The chrome plates use the panel's own color - invisible against
             // it; the dashed grid slice crossing this window is drawn on top
             // by PaintPart, so the markup shows through the header.
-            using (var b = new SolidBrush(Owner.OwnerPanel.BackColor))
-                e.Graphics.FillRectangle(b, ClientRectangle);
+            Color c = Owner.OwnerPanel.BackColor;
+            if (cachedPanelBgBrush == null || cachedPanelBgColor != c)
+            {
+                if (cachedPanelBgBrush != null) { try { cachedPanelBgBrush.Dispose(); } catch { } }
+                cachedPanelBgBrush = new SolidBrush(c);
+                cachedPanelBgColor = c;
+            }
+            e.Graphics.FillRectangle(cachedPanelBgBrush, ClientRectangle);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -12133,13 +12456,17 @@ namespace WinPanel
         {
             if (disposing)
             {
-                if (IconImage != null) IconImage.Dispose();
+                if (IconImage != null) { IconExtractor.ReleaseImage(IconImage); IconImage = null; }
                 if (ChildIcons != null)
                 {
-                    foreach (var img in ChildIcons) if (img != null) img.Dispose();
+                    foreach (var img in ChildIcons) if (img != null) IconExtractor.ReleaseImage(img);
                     ChildIcons.Clear();
                 }
                 if (roundPath != null) { try { roundPath.Dispose(); } catch { } roundPath = null; }
+                if (groupFillBrush != null) { try { groupFillBrush.Dispose(); } catch { } groupFillBrush = null; }
+                if (groupBorderPen != null) { try { groupBorderPen.Dispose(); } catch { } groupBorderPen = null; }
+                if (groupFillPath != null) { try { groupFillPath.Dispose(); } catch { } groupFillPath = null; }
+                if (groupBorderPath != null) { try { groupBorderPath.Dispose(); } catch { } groupBorderPath = null; }
             }
             base.Dispose(disposing);
         }
@@ -12231,18 +12558,53 @@ namespace WinPanel
             catch { return false; }
         }
 
+        private TileGroup cachedGroup;
+        private int cachedGroupGX = int.MinValue, cachedGroupGY = int.MinValue, cachedGroupListCount = -1, cachedGroupVersion = -1;
+        private List<TileGroup> cachedGroupListRef;
+        private SolidBrush groupFillBrush;
+        private Color groupFillColor;
+        private Pen groupBorderPen;
+        private Color groupBorderColor;
+        private int groupBorderWidth = -1;
+        private GraphicsPath groupFillPath;
+        private Rectangle groupFillPathRect;
+        private int groupFillPathRad = -1;
+        private GraphicsPath groupBorderPath;
+        private Rectangle groupBorderPathRect;
+        private int groupBorderPathRad = -1;
+
         private TileGroup FindContainingGroup()
         {
             if (TabData == null || !TabData.IsGridLayout || Item == null) return null;
-            if (TabData.Groups == null || TabData.Groups.Count == 0) return null;
-            for (int i = TabData.Groups.Count - 1; i >= 0; i--)
+            var groups = TabData.Groups;
+            if (groups == null || groups.Count == 0) return null;
+            int ver = System.Threading.Thread.VolatileRead(ref MainForm.GroupLayoutVersion);
+            if (cachedGroupVersion == ver &&
+                ReferenceEquals(cachedGroupListRef, groups) &&
+                cachedGroupListCount == groups.Count &&
+                cachedGroupGX == Item.GridX &&
+                cachedGroupGY == Item.GridY)
             {
-                var g = TabData.Groups[i];
+                return cachedGroup;
+            }
+            TileGroup found = null;
+            for (int i = groups.Count - 1; i >= 0; i--)
+            {
+                var g = groups[i];
                 if (Item.GridX >= g.X && Item.GridX < g.X + g.W &&
                     Item.GridY >= g.Y && Item.GridY < g.Y + g.H)
-                    return g;
+                {
+                    found = g;
+                    break;
+                }
             }
-            return null;
+            cachedGroupListRef = groups;
+            cachedGroupListCount = groups.Count;
+            cachedGroupGX = Item.GridX;
+            cachedGroupGY = Item.GridY;
+            cachedGroupVersion = ver;
+            cachedGroup = found;
+            return found;
         }
 
         private static readonly SolidBrush FolderDefaultBrush = new SolidBrush(Color.FromArgb(50, 128, 128, 128));
@@ -12295,15 +12657,26 @@ namespace WinPanel
                 if (hasFill)
                 {
                     int rad = Math.Max(0, Math.Min(grp.CornerRadius, Math.Min(r.Width, r.Height) / 2));
+                    if (groupFillBrush == null || groupFillColor != fill)
+                    {
+                        if (groupFillBrush != null) { try { groupFillBrush.Dispose(); } catch { } }
+                        groupFillBrush = new SolidBrush(fill);
+                        groupFillColor = fill;
+                    }
                     if (rad > 0)
                     {
-                        using (var p = AuraDialog.RoundRect(r, rad))
-                            MainForm.DrawAura(e.Graphics, p, fill);
+                        if (groupFillPath == null || groupFillPathRect != r || groupFillPathRad != rad)
+                        {
+                            if (groupFillPath != null) { try { groupFillPath.Dispose(); } catch { } }
+                            groupFillPath = AuraDialog.RoundRect(r, rad);
+                            groupFillPathRect = r;
+                            groupFillPathRad = rad;
+                        }
+                        e.Graphics.FillPath(groupFillBrush, groupFillPath);
                     }
                     else
                     {
-                        using (var b = new SolidBrush(fill))
-                            e.Graphics.FillRectangle(b, r);
+                        e.Graphics.FillRectangle(groupFillBrush, r);
                     }
                 }
                 if (grp.BorderWidth > 0)
@@ -12314,17 +12687,27 @@ namespace WinPanel
                         r.Inflate(-inset, -inset);
                         int rad = Math.Max(0, Math.Min(grp.CornerRadius, Math.Min(r.Width, r.Height) / 2));
                         Color bc = hasFill ? Color.FromArgb(Math.Min(255, fill.A + 80), fill) : Color.FromArgb(140, cfg.IsLightTheme ? Color.Black : Color.White);
-                        using (var pen = new Pen(bc, grp.BorderWidth))
+                        if (groupBorderPen == null || groupBorderColor != bc || groupBorderWidth != grp.BorderWidth)
                         {
-                            if (rad > 0)
+                            if (groupBorderPen != null) { try { groupBorderPen.Dispose(); } catch { } }
+                            groupBorderPen = new Pen(bc, grp.BorderWidth);
+                            groupBorderColor = bc;
+                            groupBorderWidth = grp.BorderWidth;
+                        }
+                        if (rad > 0)
+                        {
+                            if (groupBorderPath == null || groupBorderPathRect != r || groupBorderPathRad != rad)
                             {
-                                using (var p = AuraDialog.RoundRect(r, rad))
-                                    e.Graphics.DrawPath(pen, p);
+                                if (groupBorderPath != null) { try { groupBorderPath.Dispose(); } catch { } }
+                                groupBorderPath = AuraDialog.RoundRect(r, rad);
+                                groupBorderPathRect = r;
+                                groupBorderPathRad = rad;
                             }
-                            else
-                            {
-                                e.Graphics.DrawRectangle(pen, r);
-                            }
+                            e.Graphics.DrawPath(groupBorderPen, groupBorderPath);
+                        }
+                        else
+                        {
+                            e.Graphics.DrawRectangle(groupBorderPen, r);
                         }
                     }
                 }
@@ -12391,7 +12774,7 @@ namespace WinPanel
 
                                 if (childImg != null)
                                 {
-                                    IconExtractor.DrawFit(e.Graphics, childImg, new Rectangle(cx, cy, miniSize, miniSize));
+                                    IconExtractor.DrawFitShared(e.Graphics, childImg, new Rectangle(cx, cy, miniSize, miniSize), true);
                                 }
                             }
                             catch { }
@@ -12446,7 +12829,7 @@ namespace WinPanel
                             }
 
                             var iconRect = new Rectangle(marginX, marginTop, w, h);
-                            IconExtractor.DrawFit(e.Graphics, IconImage, iconRect);
+                            IconExtractor.DrawFitShared(e.Graphics, IconImage, iconRect, MainForm.IsAnyDragging);
                         }
                         catch { }
                     }
@@ -14357,6 +14740,32 @@ namespace WinPanel
         // what fits. maxWidth is the drawing rectangle's width in pixels.
         private static readonly StringFormat AbbrevFormat = new StringFormat(StringFormatFlags.NoWrap);
         private static readonly Dictionary<string, string> AbbrevCache = new Dictionary<string, string>();
+        private static readonly Queue<string> AbbrevOrder = new Queue<string>();
+        private const int TextCacheCap = 1024;
+
+        internal static void TrimCaches()
+        {
+            lock (AbbrevCache) { EvictHalf(AbbrevCache, AbbrevOrder); }
+            lock (WrapTwoCache) { EvictHalf(WrapTwoCache, WrapTwoOrder); }
+            lock (TileLabelCache) { EvictHalf(TileLabelCache, TileLabelOrder); }
+        }
+
+        private static void EvictHalf<T>(Dictionary<string, T> dict, Queue<string> order)
+        {
+            int target = dict.Count / 2;
+            while (dict.Count > target && order.Count > 0)
+            {
+                string k = order.Dequeue();
+                dict.Remove(k);
+            }
+        }
+
+        private static void PutBounded<T>(Dictionary<string, T> dict, Queue<string> order, string key, T val)
+        {
+            if (!dict.ContainsKey(key)) order.Enqueue(key);
+            dict[key] = val;
+            if (dict.Count > TextCacheCap) EvictHalf(dict, order);
+        }
 
         private static readonly object measureLock = new object();
         private static Bitmap measureBitmap;
@@ -14410,8 +14819,7 @@ namespace WinPanel
             string result = AbbreviateMiddleCore(s, g, f, maxWidth);
             lock (AbbrevCache)
             {
-                if (AbbrevCache.Count > 1024) AbbrevCache.Clear();
-                AbbrevCache[key] = result;
+                PutBounded(AbbrevCache, AbbrevOrder, key, result);
             }
             return result;
         }
@@ -14467,6 +14875,7 @@ namespace WinPanel
         // line 2 gets the rest. Returns null when s already fits one line or
         // nothing sensible can be split off.
         private static readonly Dictionary<string, string[]> WrapTwoCache = new Dictionary<string, string[]>();
+        private static readonly Queue<string> WrapTwoOrder = new Queue<string>();
 
         public static string[] WrapTwo(string s, Graphics g, Font f, int maxWidth)
         {
@@ -14480,8 +14889,7 @@ namespace WinPanel
             string[] result = WrapTwoCore(s, g, f, maxWidth);
             lock (WrapTwoCache)
             {
-                if (WrapTwoCache.Count > 1024) WrapTwoCache.Clear();
-                WrapTwoCache[key] = result;
+                PutBounded(WrapTwoCache, WrapTwoOrder, key, result);
             }
             return result;
         }
@@ -14528,6 +14936,7 @@ namespace WinPanel
         };
 
         private static readonly Dictionary<string, string> TileLabelCache = new Dictionary<string, string>();
+        private static readonly Queue<string> TileLabelOrder = new Queue<string>();
 
         // Display-only transform of a tile label (the two settings checkboxes):
         // hides the shortcut suffix and the real extension of the item's path
@@ -14633,8 +15042,7 @@ namespace WinPanel
             s = s.TrimEnd(); // trailing space too
             lock (TileLabelCache)
             {
-                if (TileLabelCache.Count > 1024) TileLabelCache.Clear();
-                TileLabelCache[key] = s;
+                PutBounded(TileLabelCache, TileLabelOrder, key, s);
             }
             return s;
         }
