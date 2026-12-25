@@ -159,6 +159,26 @@ namespace WinPanel
         {
             public Action<Point, int> RowMenuRequested; // (client point, row index or -1)
 
+            protected override void OnHandleCreated(EventArgs e)
+            {
+                try
+                {
+                    if (this.Font != null)
+                    {
+                        IntPtr h = this.Font.ToHfont();
+                        if (h != IntPtr.Zero) DeleteObjectFont(h);
+                    }
+                }
+                catch
+                {
+                    try { this.Font = Control.DefaultFont; } catch { }
+                }
+                base.OnHandleCreated(e);
+            }
+
+            [System.Runtime.InteropServices.DllImport("gdi32.dll", EntryPoint = "DeleteObject")]
+            private static extern bool DeleteObjectFont(IntPtr hObject);
+
             protected override void WndProc(ref Message m)
             {
                 const int WM_CONTEXTMENU = 0x007B;
@@ -216,9 +236,14 @@ namespace WinPanel
 
         // State for dragging
         private bool isDragging = false;
+        private bool dragFiredState = false;
         private Point dragStartPoint;
+        private Point dragTileStartPos;
         private Control draggingTile;
         private ShortcutItem draggingItem;
+        private Panel dragPanel;
+        private TabData dragTabData;
+        private Panel dragSuspendedPanel;
 
         // Edit mode state: 0 = off, 1 = edit, 2 = multi-select mode (red button).
         private int editState = 0;
@@ -593,6 +618,8 @@ namespace WinPanel
                 try
                 {
                     if (ctrlWasDown) { ctrlWasDown = false; InvalidateAllTiles(); }
+                    CancelActiveDrag();
+                    GroupSurface.CancelActiveDrag();
                 }
                 catch { }
             };
@@ -3212,7 +3239,7 @@ namespace WinPanel
                 string key = ((isFolder ? "d:" : "f:") + (path ?? "")).ToLowerInvariant();
                 // The icon cache is session-long and small rows add up: start over
                 // instead of growing without bound.
-                if (panelSearchIcons.Count > 600)
+                if (panelSearchIcons.Count > 200)
                 {
                     foreach (var b in panelSearchIcons.Values) { try { b.Dispose(); } catch { } }
                     panelSearchIcons.Clear();
@@ -3374,17 +3401,57 @@ namespace WinPanel
         }
 
         // Applies the "search results" font from the settings and syncs the row height.
+        private string searchListFontFamily;
+        private int searchListFontSize;
+
         private void ApplySearchListFont()
         {
             try
             {
-                string fam = panelSearchList.Font.FontFamily.Name;
-                Font nf = Settings.MakeFont(fam, Math.Max(7, Math.Min(30, settings.SearchResultsFontSize)));
+                string fam = "Segoe UI";
+                try
+                {
+                    if (panelSearchList.Font != null)
+                        fam = panelSearchList.Font.FontFamily.Name;
+                }
+                catch { fam = "Segoe UI"; }
+                int targetSize = Math.Max(7, Math.Min(24, settings.SearchResultsFontSize));
+                if (searchListFont != null && ReferenceEquals(panelSearchList.Font, searchListFont) &&
+                    searchListFontSize == targetSize &&
+                    string.Equals(searchListFontFamily, fam, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Verify cached font is still valid; recreate only if broken.
+                    try { int _h = searchListFont.Height; return; }
+                    catch { }
+                }
+
+                Font nf = null;
+                try { nf = Settings.MakeFont(fam, targetSize); } catch { nf = null; }
+                // Validate handle/metrics BEFORE assigning or disposing the previous font.
+                bool valid = false;
+                if (nf != null)
+                {
+                    try
+                    {
+                        TextRenderer.MeasureText("Ag", nf);
+                        valid = nf.Height > 0;
+                    }
+                    catch { valid = false; }
+                }
+                if (!valid)
+                {
+                    if (nf != null) { try { nf.Dispose(); } catch { } }
+                    nf = new Font("Segoe UI", Math.Max(7f, Math.Min(24f, (float)targetSize)));
+                    fam = "Segoe UI";
+                }
+
                 Font old = searchListFont;
                 searchListFont = nf;
+                searchListFontFamily = fam;
+                searchListFontSize = targetSize;
                 panelSearchList.Font = nf;
                 if (old != null && !ReferenceEquals(old, nf)) { try { old.Dispose(); } catch { } }
-                panelSearchList.ItemHeight = Math.Max(26, TextRenderer.MeasureText("Ag", panelSearchList.Font).Height + 10);
+                panelSearchList.ItemHeight = Math.Max(26, TextRenderer.MeasureText("Ag", nf).Height + 10);
                 InvalidatePreparedSearchRows();
             }
             catch { }
@@ -4442,7 +4509,13 @@ namespace WinPanel
             if (bmp == null) return img;
             try
             {
-                Bitmap trimmed = IconExtractor.TrimTransparent(bmp);
+                bool allTransparent;
+                Bitmap trimmed = IconExtractor.TrimTransparent(bmp, out allTransparent);
+                if (allTransparent)
+                {
+                    trimmed.Dispose();
+                    return null;
+                }
                 if (ReferenceEquals(trimmed, bmp)) return img;
                 bmp.Dispose();
                 return trimmed;
@@ -4541,7 +4614,7 @@ namespace WinPanel
         private static readonly object MediaThumbGate = new object();
         private static readonly Dictionary<string, Image> MediaThumbCache = new Dictionary<string, Image>();
         private static readonly Queue<string> MediaThumbOrder = new Queue<string>();
-        private const int MediaThumbCacheCap = 600;
+        private const int MediaThumbCacheCap = 256;
 
         private static Image MediaThumbGet(string key)
         {
@@ -4722,7 +4795,10 @@ namespace WinPanel
                     catch { }
                 }
                 // 4) standard shell icon (shell: paths = UWP apps)
-                return IconExtractor.GetIconAuto(item.Path, true);
+                Image shellIcon = IconExtractor.GetIconAuto(item.Path, true);
+                if (shellIcon != null) return shellIcon;
+                if (isFolderPreview) return GetFolderIconImage();
+                return null;
             }
             catch (Exception ex)
             {
@@ -8984,13 +9060,65 @@ namespace WinPanel
             // being erased in every empty cell the group spanned.)
         }
 
+        internal static void ComputeGridMetrics(Size clientSize, int cols, int rows, out int cellW, out int cellH)
+        {
+            int c = Math.Max(1, cols);
+            int r = Math.Max(1, rows);
+            cellW = Math.Max(1, clientSize.Width / c);
+            cellH = Math.Max(1, clientSize.Height / r);
+        }
+
+        private void CancelActiveDrag()
+        {
+            if (!isDragging && draggingTile == null && dragSuspendedPanel == null) return;
+            var tile = draggingTile as TileControl;
+            var panel = dragPanel;
+            var tabData = dragTabData;
+            var prevTiles = groupDragTiles;
+            var suspended = dragSuspendedPanel;
+            Point origPos = dragTileStartPos;
+
+            isDragging = false;
+            dragFiredState = false;
+            draggingTile = null;
+            draggingItem = null;
+            dragPanel = null;
+            dragTabData = null;
+            groupDrag = false;
+            groupDragTiles = null;
+            dragSuspendedPanel = null;
+            ClearGroupPreview();
+
+            if (suspended != null && !suspended.IsDisposed)
+            {
+                try { suspended.ResumeLayout(true); } catch { }
+            }
+            if (panel != null && !panel.IsDisposed && tabData != null)
+            {
+                if (tabData.IsGridLayout)
+                {
+                    ReflowGridTiles(panel, tabData);
+                }
+                else if (prevTiles != null && prevTiles.Count > 0)
+                {
+                    foreach (var gt in prevTiles)
+                        if (gt != null && !gt.IsDisposed && gt.Item != null)
+                            gt.Location = new Point(gt.Item.X + panel.DisplayRectangle.X, gt.Item.Y + panel.DisplayRectangle.Y);
+                }
+                else if (tile != null && !tile.IsDisposed)
+                {
+                    tile.Location = origPos;
+                }
+                panel.Invalidate(true);
+            }
+        }
+
         private void AddShortcutControl(Panel panel, ShortcutItem item, TabData tabData)
         {
             int cols = Math.Max(1, settings.GridColumns);
             int rows = Math.Max(1, settings.GridRows);
-            int rowsTotal = TotalGridRows; // drag-drop target rows include the extra ones
-            int cellWidth = Math.Max(1, panel.ClientSize.Width / cols);
-            int cellHeight = Math.Max(1, panel.ClientSize.Height / rows);
+            int cellWidth, cellHeight;
+            ComputeGridMetrics(panel.ClientSize, cols, rows, out cellWidth, out cellHeight);
 
             int s = ClampItemSize(item.Size);
 
@@ -9084,16 +9212,19 @@ namespace WinPanel
                 }
             }
 
-            bool dragFired = false;
             tile.MouseDown += (sender, e) =>
             {
                 if (e.Button == MouseButtons.Left)
                 {
+                    if (isDragging) CancelActiveDrag();
                     isDragging = true;
-                    dragFired = false;
+                    dragFiredState = false;
                     dragStartPoint = e.Location;
+                    dragTileStartPos = tile.Location;
                     draggingTile = tile;
                     draggingItem = item;
+                    dragPanel = panel;
+                    dragTabData = tabData;
                     tile.BringToFront();
                     // Multi-select mode: grabbing a selected tile drags the whole
                     // selection as one block; a grab of an unselected tile (or a
@@ -9114,8 +9245,9 @@ namespace WinPanel
                         groupDragStartPos = new Point(tile.Left, tile.Top);
                         // Moving the whole selection per mouse event would run
                         // an AutoScroll layout pass per child move; hold the
-                        // layout until the drop (resumed in MouseUp).
+                        // layout until the drop (resumed in MouseUp or CancelActiveDrag).
                         panel.SuspendLayout();
+                        dragSuspendedPanel = panel;
                     }
                 }
                 else if (e.Button == MouseButtons.Right)
@@ -9203,16 +9335,22 @@ namespace WinPanel
                 }
             };
 
+            tile.MouseCaptureChanged += (sender, e) =>
+            {
+                if (isDragging && ReferenceEquals(draggingTile, tile) && !tile.Capture)
+                    CancelActiveDrag();
+            };
+
             tile.MouseMove += (sender, e) =>
             {
                 if (isDragging && draggingTile == tile)
                 {
                     if (Math.Abs(e.X - dragStartPoint.X) > 3 || Math.Abs(e.Y - dragStartPoint.Y) > 3)
                     {
-                        dragFired = true;
+                        dragFiredState = true;
                     }
                     if (!isEditMode) return;
-                    if (dragFired)
+                    if (dragFiredState)
                     {
                         int dx = e.X - dragStartPoint.X;
                         int dy = e.Y - dragStartPoint.Y;
@@ -9251,17 +9389,35 @@ namespace WinPanel
                 if (e.Button == MouseButtons.Left && isDragging && draggingTile == tile)
                 {
                     bool wasGroupDrag = groupDrag && groupDragTiles != null && groupDragTiles.Count > 1;
+                    bool dragFired = dragFiredState;
                     List<TileControl> dragTiles = groupDragTiles;
-                    if (groupDrag) panel.ResumeLayout(true); // the drag held the panel layout suspended
+                    if (dragSuspendedPanel != null)
+                    {
+                        try { dragSuspendedPanel.ResumeLayout(true); } catch { }
+                        dragSuspendedPanel = null;
+                    }
                     groupDrag = false;
                     groupDragTiles = null;
                     TileGroup dropGroup = previewGroup;
                     Rectangle dropRect = previewRect;
                     ClearGroupPreview();
                     isDragging = false;
+                    dragFiredState = false;
+                    draggingTile = null;
+                    draggingItem = null;
+                    dragPanel = null;
+                    dragTabData = null;
                     if (dragFired)
                     {
                         if (!isEditMode) return;
+                        // Compute grid metrics LIVE from current panel size (closures captured
+                        // during a transient tiny ClientSize like 160x28 clamped every drop
+                        // into the bottom-right corner).
+                        int curCols = Math.Max(1, settings.GridColumns);
+                        int curRows = Math.Max(1, settings.GridRows);
+                        int curRowsTotal = TotalGridRows;
+                        int curCellW, curCellH;
+                        ComputeGridMetrics(panel.ClientSize, curCols, curRows, out curCellW, out curCellH);
 
                         // Red-mode selection survives the drag: the re-render
                         // below clears it by convention, the flags and the list
@@ -9296,9 +9452,9 @@ namespace WinPanel
                             // (bulk folder merge stays a menu action).
                             if (tabData.IsGridLayout)
                             {
-                                int dxCells = (int)Math.Round((tile.Left - groupDragStartPos.X) / (double)cellWidth);
-                                int dyCells = (int)Math.Round((tile.Top - groupDragStartPos.Y) / (double)cellHeight);
-                                PlaceGroupInGrid(tabData, dragTiles, dxCells, dyCells, cols, rowsTotal);
+                                int dxCells = (int)Math.Round((tile.Left - groupDragStartPos.X) / (double)curCellW);
+                                int dyCells = (int)Math.Round((tile.Top - groupDragStartPos.Y) / (double)curCellH);
+                                PlaceGroupInGrid(tabData, dragTiles, dxCells, dyCells, curCols, curRowsTotal);
                             }
                             else
                             {
@@ -9325,9 +9481,9 @@ namespace WinPanel
                                 // panel is scrolled (AutoScrollPosition is
                                 // negative then): convert to the logical slot.
                                 int topLogical = tile.Top - panel.AutoScrollPosition.Y;
-                                int col = Math.Max(0, Math.Min(cols - s, (tile.Left + cellWidth / 2) / cellWidth));
-                                int row = Math.Max(0, Math.Min(rowsTotal - s, (topLogical + cellHeight / 2) / cellHeight));
-                                PlaceInGrid(GetCurrentItems(tabData), item, col, row, cols, rowsTotal);
+                                int col = Math.Max(0, Math.Min(curCols - s, (tile.Left + curCellW / 2) / curCellW));
+                                int row = Math.Max(0, Math.Min(curRowsTotal - s, (topLogical + curCellH / 2) / curCellH));
+                                PlaceInGrid(GetCurrentItems(tabData), item, col, row, curCols, curRowsTotal);
                             }
                             else
                             {
@@ -9368,7 +9524,10 @@ namespace WinPanel
                             if (tabData.IsGridLayout) ReflowGridTiles(panel, tabData);
                             bool hasGroups = tabData.Groups != null && tabData.Groups.Count > 0;
                             if (dropGroup != null || hasGroups)
+                            {
                                 panel.Invalidate(true);
+                                if (dropGroup != null) panel.Update();
+                            }
                         }
                     }
                     else
@@ -11526,10 +11685,42 @@ namespace WinPanel
             StartDrag(e.Location);
         }
 
+        internal static GroupSurface ActiveDragSurface;
+
+        public static void CancelActiveDrag()
+        {
+            var s = ActiveDragSurface;
+            if (s != null) s.CancelDrag();
+        }
+
+        public void CancelDrag()
+        {
+            if (!dragging) return;
+            dragging = false;
+            if (ReferenceEquals(ActiveDragSurface, this)) ActiveDragSurface = null;
+            if (dragTiles != null && dragStarts != null)
+            {
+                for (int i = 0; i < dragTiles.Count && i < dragStarts.Count; i++)
+                    if (dragTiles[i] != null && !dragTiles[i].IsDisposed)
+                        dragTiles[i].Location = dragStarts[i];
+            }
+            if (OwnerPanel != null && !OwnerPanel.IsDisposed)
+            {
+                try { OwnerPanel.ResumeLayout(true); } catch { }
+                OwnerPanel.Invalidate();
+                if (header != null && !header.IsDisposed)
+                {
+                    Relayout();
+                    InvalidateAll();
+                }
+            }
+        }
+
         public void HeaderMouseUp(MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left || !dragging) return;
             dragging = false;
+            if (ReferenceEquals(ActiveDragSurface, this)) ActiveDragSurface = null;
             int dcx = (int)Math.Round((header.Left - headerStart.X) / (double)cellW);
             int dcy = (int)Math.Round((header.Top - headerStart.Y) / (double)cellH);
             for (int i = 0; i < dragTiles.Count; i++)
@@ -11557,7 +11748,10 @@ namespace WinPanel
         // The members: tiles whose top-left cell is inside the group rect.
         private void StartDrag(Point grab)
         {
+            if (ActiveDragSurface != null && !ReferenceEquals(ActiveDragSurface, this))
+                ActiveDragSurface.CancelDrag();
             dragging = true;
+            ActiveDragSurface = this;
             grabPoint = grab;
             headerStart = header.Location;
             dragTiles = new List<TileControl>();
@@ -11829,6 +12023,12 @@ namespace WinPanel
         {
             base.OnMouseUp(e);
             if (Kind == 0 && Owner.Editing) Owner.HeaderMouseUp(e);
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (Kind == 0 && !Capture) Owner.CancelDrag();
         }
 
         protected override void OnMouseDoubleClick(MouseEventArgs e)

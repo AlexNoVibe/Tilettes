@@ -23,6 +23,10 @@ namespace WinPanel.Tests
             if (Runner.Group(filter, "TestSearchCoreAndHistoryGuards", TestSearchCoreAndHistoryGuards)) ran++;
             if (Runner.Group(filter, "TestGridLargeTilesAndIdempotence", TestGridLargeTilesAndIdempotence)) ran++;
             if (Runner.Group(filter, "TestFileTypesWildcardPriority", TestFileTypesWildcardPriority)) ran++;
+            if (Runner.Group(filter, "TestGridMetricsAndDragCancel", TestGridMetricsAndDragCancel)) ran++;
+            if (Runner.Group(filter, "TestIconTransparencyAndDownscale", TestIconTransparencyAndDownscale)) ran++;
+            if (Runner.Group(filter, "TestSearchListFontSafety", TestSearchListFontSafety)) ran++;
+            if (Runner.Group(filter, "TestMarkGridOccExact", TestMarkGridOccExact)) ran++;
             return ran;
         }
 
@@ -688,6 +692,170 @@ namespace WinPanel.Tests
             {
                 FileTypes.ReplaceAll(saved);
             }
+        }
+
+        // Regression test: live grid metrics + drag cancel on focus loss / capture loss.
+        private static void TestGridMetricsAndDragCancel()
+        {
+            int cw, ch;
+            MainForm.ComputeGridMetrics(new Size(900, 952), 17, 16, out cw, out ch);
+            Runner.Check("GridMetrics: 900x952 -> cw=52, ch=59", cw == 52 && ch == 59, cw + "x" + ch);
+            MainForm.ComputeGridMetrics(new Size(160, 28), 17, 16, out cw, out ch);
+            Runner.Check("GridMetrics: tiny 160x28 -> cw=9, ch=1", cw == 9 && ch == 1, cw + "x" + ch);
+            MainForm.ComputeGridMetrics(new Size(0, 0), 0, 0, out cw, out ch);
+            Runner.Check("GridMetrics: zero size clamps to >=1", cw == 1 && ch == 1, cw + "x" + ch);
+
+            // Simulate an interrupted tile group drag and verify CancelActiveDrag resets state & resumes layout.
+            var mf = (MainForm)FormatterServices.GetUninitializedObject(typeof(MainForm));
+            BindingFlags bf = BindingFlags.NonPublic | BindingFlags.Instance;
+            using (var panel = new Panel { Size = new Size(400, 400) })
+            using (var tile = new TileControl { Size = new Size(60, 60), Location = new Point(50, 50), Item = new ShortcutItem { Name = "T", GridX = 1, GridY = 1, Size = 2 } })
+            {
+                panel.Controls.Add(tile);
+                panel.SuspendLayout();
+                typeof(MainForm).GetField("isDragging", bf).SetValue(mf, true);
+                typeof(MainForm).GetField("dragFiredState", bf).SetValue(mf, true);
+                typeof(MainForm).GetField("groupDrag", bf).SetValue(mf, true);
+                typeof(MainForm).GetField("draggingTile", bf).SetValue(mf, tile);
+                typeof(MainForm).GetField("dragPanel", bf).SetValue(mf, panel);
+                typeof(MainForm).GetField("dragSuspendedPanel", bf).SetValue(mf, panel);
+                typeof(MainForm).GetField("dragTabData", bf).SetValue(mf, new TabData { IsGridLayout = false });
+                typeof(MainForm).GetField("dragTileStartPos", bf).SetValue(mf, new Point(10, 10));
+
+                typeof(MainForm).GetMethod("CancelActiveDrag", bf).Invoke(mf, null);
+
+                Runner.Check("DragCancel: isDragging cleared", !(bool)typeof(MainForm).GetField("isDragging", bf).GetValue(mf), "");
+                Runner.Check("DragCancel: groupDrag cleared", !(bool)typeof(MainForm).GetField("groupDrag", bf).GetValue(mf), "");
+                Runner.Check("DragCancel: draggingTile cleared", typeof(MainForm).GetField("draggingTile", bf).GetValue(mf) == null, "");
+                Runner.Check("DragCancel: dragSuspendedPanel cleared", typeof(MainForm).GetField("dragSuspendedPanel", bf).GetValue(mf) == null, "");
+                Runner.Check("DragCancel: free tile snapped back", tile.Location == new Point(10, 10), tile.Location.ToString());
+            }
+
+            // Verify GroupSurface.CancelActiveDrag clears ActiveDragSurface cleanly.
+            var gs = new GroupSurface { Group = new TileGroup { X = 1, Y = 1, W = 4, H = 4 } };
+            using (var gp = new Panel { Size = new Size(300, 300) })
+            {
+                gs.OwnerPanel = gp;
+                gp.SuspendLayout();
+                typeof(GroupSurface).GetField("dragging", bf).SetValue(gs, true);
+                GroupSurface.ActiveDragSurface = gs;
+                GroupSurface.CancelActiveDrag();
+                Runner.Check("GroupDragCancel: ActiveDragSurface cleared", GroupSurface.ActiveDragSurface == null, "");
+                Runner.Check("GroupDragCancel: dragging flag cleared", !(bool)typeof(GroupSurface).GetField("dragging", bf).GetValue(gs), "");
+            }
+        }
+
+        // Regression test: blank all-transparent icon guard & crisp 256 px preservation.
+        private static void TestIconTransparencyAndDownscale()
+        {
+            using (var blank = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                Runner.Check("IconGuard: blank bitmap has no visible pixels", !IconExtractor.HasVisiblePixels(blank), "");
+                bool allTrans;
+                Bitmap res = IconExtractor.TrimTransparent(blank, out allTrans);
+                Runner.Check("IconGuard: TrimTransparent flags allTransparent", allTrans && ReferenceEquals(res, blank), "");
+            }
+
+            // Sparse 1px-thin faint icon must NOT be treated as blank / deleted by DiskCacheGet.
+            using (var sparse = new Bitmap(256, 256, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                sparse.SetPixel(13, 17, Color.FromArgb(1, 255, 255, 255));
+                Runner.Check("IconGuard: sparse 1px alpha=1 pixel is preserved as visible",
+                    IconExtractor.HasVisiblePixels(sparse), "");
+            }
+
+            using (var visible = new Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(visible))
+                using (var b = new SolidBrush(Color.Red))
+                    g.FillRectangle(b, 10, 12, 20, 22);
+                Runner.Check("IconGuard: red bitmap has visible pixels", IconExtractor.HasVisiblePixels(visible), "");
+                bool allTrans;
+                using (var trimmed = IconExtractor.TrimTransparent(visible, out allTrans))
+                {
+                    Runner.Check("IconGuard: trimmed not allTransparent", !allTrans, "");
+                    Runner.Check("IconGuard: trimmed cropped tightly", trimmed.Width == 20 && trimmed.Height == 22,
+                        trimmed.Width + "x" + trimmed.Height);
+                }
+            }
+
+            using (var crisp256 = new Bitmap(256, 256, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                var kept = IconExtractor.DownscaleIfHuge(crisp256, 512);
+                Runner.Check("IconGuard: 256x256 kept verbatim (crisp 4x4/6x6)",
+                    ReferenceEquals(kept, crisp256) && kept.Width == 256 && kept.Height == 256,
+                    kept.Width + "x" + kept.Height);
+            }
+
+            var huge = new Bitmap(1600, 800, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var scaled = IconExtractor.DownscaleIfHuge(huge, 512))
+            {
+                Runner.Check("IconGuard: 1600x800 capped to 512x256",
+                    scaled.Width == 512 && scaled.Height == 256,
+                    scaled.Width + "x" + scaled.Height);
+            }
+        }
+
+        // Regression test: SearchResultsList font reuse, validation, and recovery from disposed Font on HandleCreated.
+        private static void TestSearchListFontSafety()
+        {
+            var mf = (MainForm)FormatterServices.GetUninitializedObject(typeof(MainForm));
+            BindingFlags bf = BindingFlags.NonPublic | BindingFlags.Instance;
+            Type listType = typeof(MainForm).GetNestedType("SearchResultsList", BindingFlags.NonPublic);
+            var list = (ListBox)Activator.CreateInstance(listType);
+            try
+            {
+                typeof(MainForm).GetField("panelSearchList", bf).SetValue(mf, list);
+                typeof(MainForm).GetField("settings", bf).SetValue(mf, new Settings { SearchResultsFontSize = 11 });
+                typeof(MainForm).GetField("panelSearchPrepared", bf).SetValue(mf,
+                    Activator.CreateInstance(typeof(MainForm).GetField("panelSearchPrepared", bf).FieldType));
+                typeof(MainForm).GetField("panelSearchPastPrepared", bf).SetValue(mf,
+                    Activator.CreateInstance(typeof(MainForm).GetField("panelSearchPastPrepared", bf).FieldType));
+
+                MethodInfo apply = typeof(MainForm).GetMethod("ApplySearchListFont", bf);
+                apply.Invoke(mf, null);
+                Font f1 = (Font)typeof(MainForm).GetField("searchListFont", bf).GetValue(mf);
+                Runner.Check("SearchFont: initial font created and assigned", f1 != null && ReferenceEquals(list.Font, f1), "");
+
+                // Same family/size must reuse the existing font (no GDI HFONT churn).
+                apply.Invoke(mf, null);
+                Font f2 = (Font)typeof(MainForm).GetField("searchListFont", bf).GetValue(mf);
+                Runner.Check("SearchFont: unchanged settings reuses font instance", ReferenceEquals(f1, f2), "");
+
+                // Changing size creates a valid new font and disposes the old one safely.
+                ((Settings)typeof(MainForm).GetField("settings", bf).GetValue(mf)).SearchResultsFontSize = 13;
+                apply.Invoke(mf, null);
+                Font f3 = (Font)typeof(MainForm).GetField("searchListFont", bf).GetValue(mf);
+                Runner.Check("SearchFont: changed size creates valid new font", f3 != null && !ReferenceEquals(f1, f3) && f3.Height > 0, "");
+
+                // Simulate a disposed font before handle creation: OnHandleCreated must recover cleanly.
+                f3.Dispose();
+                IntPtr h = list.Handle;
+                Runner.Check("SearchFont: OnHandleCreated recovers from disposed font", h != IntPtr.Zero && list.Font.Height > 0, "");
+            }
+            finally
+            {
+                Font cur = (Font)typeof(MainForm).GetField("searchListFont", bf).GetValue(mf);
+                list.Dispose();
+                if (cur != null) { try { cur.Dispose(); } catch { } }
+            }
+        }
+
+        // Regression test: MarkGridOccExact must not clamp overflowing cells upward into bottom rows.
+        private static void TestMarkGridOccExact()
+        {
+            MethodInfo m = typeof(MainForm).GetMethod("MarkGridOccExact", BindingFlags.NonPublic | BindingFlags.Static);
+            var occ = new bool[6, 6];
+            m.Invoke(null, new object[] { occ, 1, 6, 2, 6, 6 }); // completely below visible grid
+            bool any = false;
+            for (int y = 0; y < 6; y++)
+                for (int x = 0; x < 6; x++)
+                    if (occ[y, x]) any = true;
+            Runner.Check("MarkGridOccExact: overflow below grid marks nothing in visible rows", !any, "");
+
+            m.Invoke(null, new object[] { occ, 2, 5, 2, 6, 6 }); // straddles bottom edge
+            Runner.Check("MarkGridOccExact: straddle marks only row 5, never clamped to row 4",
+                !occ[4, 2] && !occ[4, 3] && occ[5, 2] && occ[5, 3] && !occ[5, 1] && !occ[5, 4], "");
         }
     }
 }

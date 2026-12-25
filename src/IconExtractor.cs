@@ -86,7 +86,7 @@ namespace WinPanel
         private static readonly object CacheGate = new object();
         private static readonly Dictionary<string, Image> IconCache = new Dictionary<string, Image>(StringComparer.OrdinalIgnoreCase);
         private static readonly Queue<string> IconCacheOrder = new Queue<string>();
-        private const int IconCacheCap = 4000;
+        private const int IconCacheCap = 768;
 
         private static Image CacheGet(string key)
         {
@@ -274,9 +274,17 @@ namespace WinPanel
                 if (file == null || !File.Exists(file)) return null;
                 // Decode from bytes and clone into a standalone Bitmap:
                 // new Bitmap(file) locks the file, and new Bitmap(ms) requires ms to stay alive for Save().
+                Bitmap bmp;
                 using (var ms = new MemoryStream(File.ReadAllBytes(file)))
                 using (var tmp = Image.FromStream(ms, true, true))
-                    return new Bitmap(tmp);
+                    bmp = new Bitmap(tmp);
+                if (!HasVisiblePixels(bmp))
+                {
+                    bmp.Dispose();
+                    try { File.Delete(file); } catch { }
+                    return null;
+                }
+                return bmp;
             }
             catch { return null; }
         }
@@ -477,39 +485,66 @@ namespace WinPanel
             return GetIcon(path, large);
         }
 
-public static Image GetIcon(string path, bool large)
+        private static int imlErrorLogged;
+
+        public static Image GetIcon(string path, bool large)
         {            // SHGFI_SYSICONINDEX alone returns iIcon = 0 on some systems, which makes
             // every item render the generic blank-page icon. Requesting SHGFI_ICON as well makes
             // the shell resolve the real system image list index into iIcon.
-            try
+            bool isSta = false;
+            try { isSta = System.Threading.Thread.CurrentThread.GetApartmentState() == System.Threading.ApartmentState.STA; }
+            catch { }
+            if (isSta)
             {
-                SHFILEINFO shinfo = new SHFILEINFO();
-                uint flags = SHGFI_ICON | SHGFI_SYSICONINDEX | (large ? SHGFI_LARGEICON : SHGFI_SMALLICON);
-                IntPtr res = SHGetFileInfo(path, 0, ref shinfo, (uint)Marshal.SizeOf(shinfo), flags);
-                if (res != IntPtr.Zero)
+                try
                 {
-                    if (shinfo.hIcon != IntPtr.Zero) DestroyIcon(shinfo.hIcon);
-                    Guid iidImageList = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
-                    IImageList iml;
-                    int hres = SHGetImageList(large ? SHIL_JUMBO : SHIL_EXTRALARGE, ref iidImageList, out iml);
-                    if (hres == 0 && iml != null)
+                    SHFILEINFO shinfo = new SHFILEINFO();
+                    uint flags = SHGFI_ICON | SHGFI_SYSICONINDEX | (large ? SHGFI_LARGEICON : SHGFI_SMALLICON);
+                    IntPtr res = SHGetFileInfo(path, 0, ref shinfo, (uint)Marshal.SizeOf(shinfo), flags);
+                    if (res != IntPtr.Zero)
                     {
-                        IntPtr hIcon = IntPtr.Zero;
-                        iml.GetIcon(shinfo.iIcon, ILD_TRANSPARENT, ref hIcon);
-                        if (hIcon != IntPtr.Zero)
+                        if (shinfo.hIcon != IntPtr.Zero) DestroyIcon(shinfo.hIcon);
+                        Guid iidImageList = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
+                        IImageList iml;
+                        int hres = SHGetImageList(large ? SHIL_JUMBO : SHIL_EXTRALARGE, ref iidImageList, out iml);
+                        if (hres == 0 && iml != null)
                         {
-                            Icon icon = (Icon)Icon.FromHandle(hIcon).Clone();
-                            DestroyIcon(hIcon);
-                            var bmp = icon.ToBitmap();
-                            icon.Dispose();
-                            return TrimTransparent(bmp);
+                            IntPtr hIcon = IntPtr.Zero;
+                            iml.GetIcon(shinfo.iIcon, ILD_TRANSPARENT, ref hIcon);
+                            if (hIcon != IntPtr.Zero)
+                            {
+                                Icon icon = (Icon)Icon.FromHandle(hIcon).Clone();
+                                DestroyIcon(hIcon);
+                                var bmp = icon.ToBitmap();
+                                icon.Dispose();
+                                bool allTrans;
+                                var trimmed = TrimTransparent(bmp, out allTrans);
+                                if (allTrans) { trimmed.Dispose(); }
+                                else return trimmed;
+                            }
                         }
                     }
                 }
-            }
-            catch (Exception ex)
-            {
-                AppLog.Write("IconExtractor.GetIcon (iml)", ex);
+                catch (InvalidCastException ex)
+                {
+                    if (System.Threading.Interlocked.Exchange(ref imlErrorLogged, 1) == 0)
+                        AppLog.Write("IconExtractor.GetIcon (iml, suppressed after first)", ex);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Write("IconExtractor.GetIcon (iml)", ex);
+                }
+
+                // High-res shell fallback before dropping down to 32x32 SHGetFileInfo.
+                if (large)
+                {
+                    try
+                    {
+                        Bitmap crisp = ShellItemApi.GetShellIcon(path, 256);
+                        if (crisp != null) return crisp;
+                    }
+                    catch { }
+                }
             }
 
             // Fallback
@@ -524,7 +559,10 @@ public static Image GetIcon(string path, bool large)
                     DestroyIcon(shinfo.hIcon);
                     var bmp = icon.ToBitmap();
                     icon.Dispose();
-                    return TrimTransparent(bmp);
+                    bool allTrans;
+                    var trimmed = TrimTransparent(bmp, out allTrans);
+                    if (allTrans) { trimmed.Dispose(); return null; }
+                    return trimmed;
                 }
             }
             catch (Exception ex)
@@ -539,6 +577,34 @@ public static Image GetIcon(string path, bool large)
         // re-decode the file on every panel rebuild. Image files also land in
         // iconcache\ (stable "A|" key), so after the first pull the source file
         // is never touched again - a manual rebuild refreshes it.
+        private const int MaxCustomImageDim = 512;
+
+        internal static Bitmap DownscaleIfHuge(Bitmap src, int maxDim)
+        {
+            if (src == null || maxDim <= 0 || (src.Width <= maxDim && src.Height <= maxDim)) return src;
+            double scale = Math.Min(maxDim / (double)src.Width, maxDim / (double)src.Height);
+            int nw = Math.Max(1, (int)Math.Round(src.Width * scale));
+            int nh = Math.Max(1, (int)Math.Round(src.Height * scale));
+            Bitmap scaled = null;
+            try
+            {
+                scaled = new Bitmap(nw, nh, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                using (var g = Graphics.FromImage(scaled))
+                {
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                    g.DrawImage(src, 0, 0, nw, nh);
+                }
+                src.Dispose();
+                return scaled;
+            }
+            catch
+            {
+                if (scaled != null) { try { scaled.Dispose(); } catch { } }
+                return src;
+            }
+        }
+
         public static Image LoadAny(string path)
         {
             try
@@ -556,9 +622,12 @@ public static Image GetIcon(string path, bool large)
                     img = DiskCacheGetByKey(key);
                     if (img == null)
                     {
+                        Bitmap raw;
                         using (var ms = new MemoryStream(File.ReadAllBytes(path)))
                         using (var tmp = Image.FromStream(ms, true, true))
-                            img = new Bitmap(tmp);
+                            raw = new Bitmap(tmp);
+                        // Keep crisp up to 512 px for 4x4/6x6 & HiDPI; cap multi-megapixel photos.
+                        img = DownscaleIfHuge(raw, MaxCustomImageDim);
                         if (img != null) DiskCachePutByKey(key, img);
                     }
                 }
@@ -575,8 +644,39 @@ public static Image GetIcon(string path, bool large)
         // Shell icons often carry large fully transparent margins (some apps have no 256px
         // frame, leaving a tiny glyph in the corner of the jumbo canvas). Crop to the visible
         // glyph so tiles can scale it up instead of showing a small icon with dead space.
+        internal static bool HasVisiblePixels(Bitmap src)
+        {
+            if (src == null || src.Width <= 0 || src.Height <= 0) return false;
+            int w = src.Width, h = src.Height;
+            var bd = src.LockBits(new Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            try
+            {
+                int stride = bd.Stride;
+                var row = new byte[stride];
+                long baseAddr = bd.Scan0.ToInt64();
+                for (int y = 0; y < h; y++)
+                {
+                    Marshal.Copy(new IntPtr(baseAddr + (long)y * stride), row, 0, stride);
+                    for (int x = 0; x < w; x++)
+                    {
+                        if (row[x * 4 + 3] > 0) return true;
+                    }
+                }
+                return false;
+            }
+            catch { return true; }
+            finally { src.UnlockBits(bd); }
+        }
+
         public static Bitmap TrimTransparent(Bitmap src)
         {
+            bool allTransparent;
+            return TrimTransparent(src, out allTransparent);
+        }
+
+        internal static Bitmap TrimTransparent(Bitmap src, out bool allTransparent)
+        {
+            allTransparent = false;
             int w = src.Width, h = src.Height;
             int minX = w, minY = h, maxX = -1, maxY = -1;
             var bd = src.LockBits(new Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
@@ -605,7 +705,11 @@ public static Image GetIcon(string path, bool large)
                 src.UnlockBits(bd);
             }
 
-            if (maxX < 0) return src; // fully transparent, keep as is
+            if (maxX < 0)
+            {
+                allTransparent = true;
+                return src; // caller checks allTransparent and disposes if undesired
+            }
             var outBmp = src.Clone(new Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1), src.PixelFormat);
             src.Dispose();
             return outBmp;

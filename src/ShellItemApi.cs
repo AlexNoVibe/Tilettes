@@ -403,7 +403,13 @@ namespace WinPanel
                 if (bmp == null) return null;
                 if ((flags & SIIGBF_ICONONLY) != 0)
                 {
-                    Bitmap trimmed = IconExtractor.TrimTransparent(bmp);
+                    bool allTrans;
+                    Bitmap trimmed = IconExtractor.TrimTransparent(bmp, out allTrans);
+                    if (allTrans)
+                    {
+                        trimmed.Dispose();
+                        return null;
+                    }
                     if (!ReferenceEquals(trimmed, bmp)) bmp.Dispose();
                     return trimmed;
                 }

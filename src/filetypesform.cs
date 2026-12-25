@@ -238,7 +238,7 @@ namespace WinPanel
             {
                 if (!previewLoading.Add(path)) return null;
             }
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            MainForm.RunIconWorker(delegate
             {
                 Image img = null;
                 bool handedOff = false;
@@ -274,7 +274,7 @@ namespace WinPanel
                         if (img != null) try { img.Dispose(); } catch { }
                     }
                 }
-            });
+            }, true);
             return null;
         }
 

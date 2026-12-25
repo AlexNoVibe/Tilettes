@@ -1903,7 +1903,7 @@ namespace WinPanel
                 if (pendingIcons.Contains(key)) return null;
                 pendingIcons.Add(key);
             }
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            MainForm.RunIconWorker(delegate
             {
                 Bitmap b16 = null;
                 try
@@ -1960,7 +1960,7 @@ namespace WinPanel
                     lock (pendingIcons) { pendingIcons.Remove(key); }
                     if (b16 != null) try { b16.Dispose(); } catch { }
                 }
-            });
+            }, true);
             return null;
         }
 
