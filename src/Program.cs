@@ -4503,21 +4503,23 @@ namespace WinPanel
         // so a composed tile draws visibly smaller than a photo tile next to
         // it. Trim the margin away like the icon path does; a no-op when the
         // bitmap has no margin (an already-trimmed cache entry).
-        private static Image TrimFolderCompose(Image img)
+        private static int blankFolderThumbLogged;
+        private const int MinFolderComposeSolidPixels = 16;
+
+        internal static Image TrimFolderCompose(Image img)
         {
             Bitmap bmp = img as Bitmap;
             if (bmp == null) return img;
             try
             {
                 bool allTransparent;
-                Bitmap trimmed = IconExtractor.TrimTransparent(bmp, out allTransparent);
-                if (allTransparent)
+                int solidPixels;
+                Bitmap trimmed = IconExtractor.TrimTransparent(bmp, out allTransparent, out solidPixels, MinFolderComposeSolidPixels);
+                if (allTransparent || solidPixels < MinFolderComposeSolidPixels)
                 {
                     trimmed.Dispose();
                     return null;
                 }
-                if (ReferenceEquals(trimmed, bmp)) return img;
-                bmp.Dispose();
                 return trimmed;
             }
             catch { return img; }
@@ -4554,8 +4556,17 @@ namespace WinPanel
                 own = IconExtractor.DiskCacheGetByKey(key);
                 if (own != null)
                 {
-                    if (isFolder) own = TrimFolderCompose(own);
-                    return MediaThumbPut(key, own);
+                    if (isFolder)
+                    {
+                        own = TrimFolderCompose(own);
+                        if (own == null)
+                        {
+                            IconExtractor.DiskCacheDeleteByKey(key);
+                            if (System.Threading.Interlocked.Increment(ref blankFolderThumbLogged) <= 5)
+                                AppLog.Write("LoadMediaThumbnail: discarded blank cached folder preview for " + path);
+                        }
+                    }
+                    if (own != null) return MediaThumbPut(key, own);
                 }
                 if (isFolder)
                 {
@@ -4572,8 +4583,13 @@ namespace WinPanel
                     if (fimg != null)
                     {
                         fimg = TrimFolderCompose(fimg);
-                        IconExtractor.DiskCachePutByKey(key, fimg);
-                        return MediaThumbPut(key, fimg);
+                        if (fimg != null)
+                        {
+                            IconExtractor.DiskCachePutByKey(key, fimg);
+                            return MediaThumbPut(key, fimg);
+                        }
+                        if (System.Threading.Interlocked.Increment(ref blankFolderThumbLogged) <= 5)
+                            AppLog.Write("LoadMediaThumbnail: discarded blank shell folder preview for " + path);
                     }
                     lock (FolderNoThumb) { RememberFolderNoThumb(negKey); }
                     return null;
@@ -7817,12 +7833,13 @@ namespace WinPanel
         {
             try
             {
+                // Always clear any active search on show/restore so the user sees the
+                // tab (either the pinned startup tab or the remembered last tab) rather
+                // than stale search results.
+                if (panelSearchActive) ClearPanelSearch();
+
                 string want = settings.ShowTabName;
                 if (string.IsNullOrEmpty(want)) return;
-                
-                // If the panel enforces a startup tab on show, clear any active search
-                // so the user actually sees the requested tab instead of the search results.
-                if (panelSearchActive) ClearPanelSearch();
                 
                 if (activeTabData != null && string.Equals(activeTabData.Name, want, StringComparison.Ordinal)) return;
                 foreach (var kv in tabDataByButton)

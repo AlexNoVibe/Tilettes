@@ -27,6 +27,10 @@ namespace WinPanel.Tests
             if (Runner.Group(filter, "TestIconTransparencyAndDownscale", TestIconTransparencyAndDownscale)) ran++;
             if (Runner.Group(filter, "TestSearchListFontSafety", TestSearchListFontSafety)) ran++;
             if (Runner.Group(filter, "TestMarkGridOccExact", TestMarkGridOccExact)) ran++;
+            if (Runner.Group(filter, "TestActivateStartupTabClearsSearch", TestActivateStartupTabClearsSearch)) ran++;
+            if (Runner.Group(filter, "TestIconExtractorConcurrentStaAndMta", TestIconExtractorConcurrentStaAndMta)) ran++;
+            if (Runner.Group(filter, "TestTrimFolderComposeRejectsBlankAndSpecks", TestTrimFolderComposeRejectsBlankAndSpecks)) ran++;
+            if (Runner.Group(filter, "TestUwpAppsAamErrorClassification", TestUwpAppsAamErrorClassification)) ran++;
             return ran;
         }
 
@@ -856,6 +860,195 @@ namespace WinPanel.Tests
             m.Invoke(null, new object[] { occ, 2, 5, 2, 6, 6 }); // straddles bottom edge
             Runner.Check("MarkGridOccExact: straddle marks only row 5, never clamped to row 4",
                 !occ[4, 2] && !occ[4, 3] && occ[5, 2] && occ[5, 3] && !occ[5, 1] && !occ[5, 4], "");
+        }
+
+        // Regression test: ActivateStartupTab must clear active search even when ShowTabName is empty ("last tab").
+        private static void TestActivateStartupTabClearsSearch()
+        {
+            var mf = (MainForm)FormatterServices.GetUninitializedObject(typeof(MainForm));
+            BindingFlags bf = BindingFlags.NonPublic | BindingFlags.Instance;
+            using (var overlay = new Panel { Visible = true })
+            using (var box = new TextBox { Text = "calc" })
+            {
+                var tab = new TabData { Name = "Games" };
+                typeof(MainForm).GetField("settings", bf).SetValue(mf, new Settings { ShowTabName = "" });
+                typeof(MainForm).GetField("activeTabData", bf).SetValue(mf, tab);
+                typeof(MainForm).GetField("panelSearchActive", bf).SetValue(mf, true);
+                typeof(MainForm).GetField("panelSearchOverlay", bf).SetValue(mf, overlay);
+                typeof(MainForm).GetField("panelSearchBox", bf).SetValue(mf, box);
+                typeof(MainForm).GetField("panelSearchPast", bf).SetValue(mf,
+                    Activator.CreateInstance(typeof(MainForm).GetField("panelSearchPast", bf).FieldType));
+                typeof(MainForm).GetField("panelSearchVariants", bf).SetValue(mf, new List<string> { "calc" });
+                typeof(MainForm).GetField("panelSearchPrepared", bf).SetValue(mf,
+                    Activator.CreateInstance(typeof(MainForm).GetField("panelSearchPrepared", bf).FieldType));
+                typeof(MainForm).GetField("panelSearchPastPrepared", bf).SetValue(mf,
+                    Activator.CreateInstance(typeof(MainForm).GetField("panelSearchPastPrepared", bf).FieldType));
+
+                MethodInfo activate = typeof(MainForm).GetMethod("ActivateStartupTab", bf);
+                activate.Invoke(mf, null);
+
+                bool stillActive = (bool)typeof(MainForm).GetField("panelSearchActive", bf).GetValue(mf);
+                TabData afterTab = (TabData)typeof(MainForm).GetField("activeTabData", bf).GetValue(mf);
+                Runner.Check("ActivateStartupTab: clears panelSearchActive when ShowTabName is empty", !stillActive, "");
+                Runner.Check("ActivateStartupTab: hides search overlay and clears box", !overlay.Visible && box.Text.Length == 0, "");
+                Runner.Check("ActivateStartupTab: keeps active last tab intact", ReferenceEquals(tab, afterTab), "");
+            }
+        }
+
+        // Regression test: IconExtractor.GetIcon must work concurrently across two STA threads
+        // and an MTA thread without InvalidCastException (E_NOINTERFACE) on the singleton IImageList.
+        private static void TestIconExtractorConcurrentStaAndMta()
+        {
+            string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            FieldInfo errField = typeof(IconExtractor).GetField("imlErrorLogged", BindingFlags.NonPublic | BindingFlags.Static);
+            int prevErr = (int)errField.GetValue(null);
+            errField.SetValue(null, 0);
+
+            string err1 = null, err2 = null, err3 = null;
+            int w1 = 0, w2 = 0, w3 = 0;
+            int readyCount = 0;
+            using (var go = new ManualResetEvent(false))
+            {
+                Action waitStart = delegate()
+                {
+                    if (Interlocked.Increment(ref readyCount) == 3) go.Set();
+                    else go.WaitOne(5000);
+                };
+
+                var t1 = new Thread(delegate()
+                {
+                    waitStart();
+                    try
+                    {
+                        for (int i = 0; i < 5; i++)
+                            using (var img = IconExtractor.GetIcon(winDir, true))
+                                if (img != null) w1 = img.Width;
+                    }
+                    catch (Exception ex) { err1 = ex.GetType().Name + ": " + ex.Message; }
+                });
+                var t2 = new Thread(delegate()
+                {
+                    waitStart();
+                    try
+                    {
+                        for (int i = 0; i < 5; i++)
+                            using (var img = IconExtractor.GetIcon(winDir, true))
+                                if (img != null) w2 = img.Width;
+                    }
+                    catch (Exception ex) { err2 = ex.GetType().Name + ": " + ex.Message; }
+                });
+                var t3 = new Thread(delegate()
+                {
+                    waitStart();
+                    try
+                    {
+                        for (int i = 0; i < 5; i++)
+                            using (var img = IconExtractor.GetIcon(winDir, true))
+                                if (img != null) w3 = img.Width;
+                    }
+                    catch (Exception ex) { err3 = ex.GetType().Name + ": " + ex.Message; }
+                });
+                t1.SetApartmentState(ApartmentState.STA);
+                t2.SetApartmentState(ApartmentState.STA);
+                t3.SetApartmentState(ApartmentState.MTA);
+                t1.Start(); t2.Start(); t3.Start();
+                bool joined = t1.Join(10000) && t2.Join(10000) && t3.Join(10000);
+                int imlErr = (int)errField.GetValue(null);
+                errField.SetValue(null, prevErr);
+
+                Runner.Check("IconExtractor: concurrent STA1/STA2/MTA threads completed", joined, "");
+                Runner.Check("IconExtractor: zero IImageList errors during concurrent calls", imlErr == 0, "imlErrorLogged=" + imlErr);
+                Runner.Check("IconExtractor: STA1 returned visible icon", err1 == null && w1 > 0, err1 ?? ("w=" + w1));
+                Runner.Check("IconExtractor: STA2 concurrent returned visible icon", err2 == null && w2 > 0, err2 ?? ("w=" + w2));
+                Runner.Check("IconExtractor: MTA returned visible icon", err3 == null && w3 > 0, err3 ?? ("w=" + w3));
+            }
+        }
+
+        // Regression test: TrimFolderCompose rejects blank images and tiny dust-speck previews,
+        // while keeping valid folder icons/previews; DiskCacheDeleteByKey removes poisoned entries.
+        private static void TestTrimFolderComposeRejectsBlankAndSpecks()
+        {
+            using (var blank = new Bitmap(128, 128, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                Image res = MainForm.TrimFolderCompose(blank);
+                Runner.Check("TrimFolderCompose: blank 128x128 rejected", res == null, "");
+                if (res != null) res.Dispose();
+            }
+
+            // Boundary: 15 solid pixels rejected, 16 solid pixels accepted.
+            using (var fifteen = new Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                for (int i = 0; i < 15; i++) fifteen.SetPixel(10 + i, 10, Color.FromArgb(200, 255, 255, 255));
+                Image res = MainForm.TrimFolderCompose(fifteen);
+                Runner.Check("TrimFolderCompose: 15-pixel speck rejected", res == null, "");
+                if (res != null) res.Dispose();
+            }
+
+            var sixteen = new Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            Image sixteenRes = null;
+            try
+            {
+                for (int i = 0; i < 16; i++) sixteen.SetPixel(10 + i, 10, Color.FromArgb(200, 255, 255, 255));
+                sixteenRes = MainForm.TrimFolderCompose(sixteen);
+                Runner.Check("TrimFolderCompose: 16 solid pixels accepted and trimmed",
+                    sixteenRes != null && sixteenRes.Width == 16 && sixteenRes.Height == 1,
+                    sixteenRes != null ? (sixteenRes.Width + "x" + sixteenRes.Height) : "null");
+            }
+            finally
+            {
+                if (sixteenRes != null) sixteenRes.Dispose();
+                else sixteen.Dispose();
+            }
+
+            var real = new Bitmap(128, 128, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            Image trimmed = null;
+            try
+            {
+                using (var g = Graphics.FromImage(real))
+                    g.FillRectangle(Brushes.Gold, 32, 32, 64, 64);
+                trimmed = MainForm.TrimFolderCompose(real);
+                Runner.Check("TrimFolderCompose: real 64x64 glyph preserved and trimmed",
+                    trimmed != null && trimmed.Width == 64 && trimmed.Height == 64,
+                    trimmed != null ? (trimmed.Width + "x" + trimmed.Height) : "null");
+            }
+            finally
+            {
+                if (trimmed != null) trimmed.Dispose();
+                else real.Dispose();
+            }
+
+            // DiskCacheDeleteByKey round-trip (uses a unique test key cleaned up in finally).
+            string key = "test_delete_key_" + Guid.NewGuid().ToString("N");
+            try
+            {
+                using (var tmp = new Bitmap(8, 8, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                {
+                    using (var g = Graphics.FromImage(tmp)) g.Clear(Color.Red);
+                    IconExtractor.DiskCachePutByKey(key, tmp);
+                }
+                using (var loaded = IconExtractor.DiskCacheGetByKey(key))
+                    Runner.Check("DiskCacheDeleteByKey: test entry written", loaded != null, "");
+                IconExtractor.DiskCacheDeleteByKey(key);
+                using (var after = IconExtractor.DiskCacheGetByKey(key))
+                    Runner.Check("DiskCacheDeleteByKey: test entry removed", after == null, "");
+            }
+            finally { IconExtractor.DiskCacheDeleteByKey(key); }
+        }
+
+        // Regression test: UwpApps must treat E_NOINTERFACE / REGDB_E_CLASSNOTREG / InvalidCastException
+        // as permanent unavailability while leaving transient errors (e.g. E_ACCESSDENIED) retryable.
+        private static void TestUwpAppsAamErrorClassification()
+        {
+            Runner.Check("UwpApps: InvalidCastException is permanent",
+                UwpApps.IsPermanentActivationManagerError(new InvalidCastException("cast failed")), "");
+            Runner.Check("UwpApps: E_NOINTERFACE (0x80004002) is permanent",
+                UwpApps.IsPermanentActivationManagerError(new System.Runtime.InteropServices.COMException("no iface", unchecked((int)0x80004002))), "");
+            Runner.Check("UwpApps: REGDB_E_CLASSNOTREG (0x80040154) is permanent",
+                UwpApps.IsPermanentActivationManagerError(new System.Runtime.InteropServices.COMException("not reg", unchecked((int)0x80040154))), "");
+            Runner.Check("UwpApps: E_ACCESSDENIED (0x80070005) is NOT permanent",
+                !UwpApps.IsPermanentActivationManagerError(new System.Runtime.InteropServices.COMException("denied", unchecked((int)0x80070005))), "");
+            Runner.Check("UwpApps: null is NOT permanent",
+                !UwpApps.IsPermanentActivationManagerError(null), "");
         }
     }
 }

@@ -22,6 +22,22 @@ namespace WinPanel
             return path.IndexOf('!') >= 0;
         }
 
+        private static volatile bool aamUnavailable;
+
+        internal static bool IsPermanentActivationManagerError(Exception ex)
+        {
+            if (ex == null) return false;
+            if (ex is InvalidCastException) return true;
+            var comEx = ex as COMException;
+            if (comEx != null)
+            {
+                int hr = comEx.ErrorCode;
+                return hr == unchecked((int)0x80004002) || // E_NOINTERFACE
+                       hr == unchecked((int)0x80040154);   // REGDB_E_CLASSNOTREG
+            }
+            return false;
+        }
+
         // Launches a packaged app by its AppsFolder parse name. Three attempts,
         // in order of preference, the outcome of each in log.txt (no single
         // route is reliable everywhere):
@@ -37,24 +53,40 @@ namespace WinPanel
             int slash = aumid.LastIndexOf('\\');
             if (slash >= 0) aumid = aumid.Substring(slash + 1);
 
-            // 1) The activation manager.
-            IApplicationActivationManager mgr = null;
-            try
+            // 1) The activation manager (skipped for the rest of the session once
+            // known unavailable on this system to avoid repeated COM casts and log spam).
+            if (!aamUnavailable)
             {
-                mgr = (IApplicationActivationManager)new ApplicationActivationManager();
-                uint pid;
-                int hr = mgr.ActivateApplication(aumid, "", 0, out pid);
-                if (hr == 0)
+                IApplicationActivationManager mgr = null;
+                try
                 {
-                    AppLog.Write("UwpApps: activated " + aumid + " (activation manager, pid " + pid + ")");
-                    return true;
+                    mgr = (IApplicationActivationManager)new ApplicationActivationManager();
+                    uint pid;
+                    int hr = mgr.ActivateApplication(aumid, "", 0, out pid);
+                    if (hr == 0)
+                    {
+                        AppLog.Write("UwpApps: activated " + aumid + " (activation manager, pid " + pid + ")");
+                        return true;
+                    }
+                    AppLog.Write("UwpApps: activation manager failed for " + aumid + " (0x" + hr.ToString("X") + ")");
                 }
-                AppLog.Write("UwpApps: activation manager failed for " + aumid + " (0x" + hr.ToString("X") + ")");
-            }
-            catch (Exception ex) { AppLog.Write("UwpApps: activation manager", ex); }
-            finally
-            {
-                if (mgr != null) { try { Marshal.ReleaseComObject(mgr); } catch { } }
+                catch (Exception ex)
+                {
+                    if (IsPermanentActivationManagerError(ex))
+                    {
+                        aamUnavailable = true;
+                        AppLog.Write("UwpApps: activation manager unavailable (0x" +
+                            Marshal.GetHRForException(ex).ToString("X8") + "), using ShellExecute fallback");
+                    }
+                    else
+                    {
+                        AppLog.Write("UwpApps: activation manager", ex);
+                    }
+                }
+                finally
+                {
+                    if (mgr != null) { try { Marshal.ReleaseComObject(mgr); } catch { } }
+                }
             }
 
             // 2) Plain ShellExecute of the parse name.

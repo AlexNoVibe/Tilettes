@@ -34,44 +34,12 @@ namespace WinPanel
         private static extern bool DestroyIcon(IntPtr hIcon);
 
         [DllImport("shell32.dll", EntryPoint = "#727")]
-        private static extern int SHGetImageList(int iImageList, ref Guid riid, out IImageList ppv);
+        private static extern int SHGetImageList(int iImageList, ref Guid riid, out IntPtr ppv);
 
-        [ComImportAttribute()]
-        [GuidAttribute("46EB5926-582E-4017-9FDF-E8998DAA0950")]
-        [InterfaceTypeAttribute(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IImageList
-        {
-            [PreserveSig] int Add(IntPtr hbmImage, IntPtr hbmMask, ref int pi);
-            [PreserveSig] int ReplaceIcon(int i, IntPtr hicon, ref int pi);
-            [PreserveSig] int SetOverlayImage(int iImage, int iOverlay);
-            [PreserveSig] int Replace(int i, IntPtr hbmImage, IntPtr hbmMask);
-            [PreserveSig] int AddMasked(IntPtr hbmImage, int crMask, ref int pi);
-            [PreserveSig] int Draw(ref IMAGELISTDRAWPARAMS pimldp);
-            [PreserveSig] int Remove(int i);
-            [PreserveSig] int GetIcon(int i, int flags, ref IntPtr picon);
-        }
+        [DllImport("comctl32.dll", SetLastError = true)]
+        private static extern IntPtr ImageList_GetIcon(IntPtr himl, int i, uint flags);
 
-        [StructLayout(LayoutKind.Sequential)]
-        private struct IMAGELISTDRAWPARAMS
-        {
-            public int cbSize;
-            public IntPtr himl;
-            public int i;
-            public IntPtr hdcDst;
-            public int x;
-            public int y;
-            public int cx;
-            public int cy;
-            public int xBitmap;
-            public int yBitmap;
-            public int rgbBk;
-            public int rgbFg;
-            public int fStyle;
-            public int dwRop;
-            public int fState;
-            public int Frame;
-            public int crEffect;
-        }
+        private static readonly Guid IID_IImageList = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
 
         private const int SHIL_JUMBO = 4;
         private const int SHIL_EXTRALARGE = 2;
@@ -302,6 +270,16 @@ namespace WinPanel
             DiskCachePut(CacheFileForKey(key), img);
         }
 
+        internal static void DiskCacheDeleteByKey(string key)
+        {
+            try
+            {
+                string file = CacheFileForKey(key);
+                if (file != null && File.Exists(file)) File.Delete(file);
+            }
+            catch { }
+        }
+
         [ThreadStatic]
         private static System.Security.Cryptography.MD5 tlsMd5;
         [ThreadStatic]
@@ -488,29 +466,32 @@ namespace WinPanel
         private static int imlErrorLogged;
 
         public static Image GetIcon(string path, bool large)
-        {            // SHGFI_SYSICONINDEX alone returns iIcon = 0 on some systems, which makes
+        {
+            // SHGFI_SYSICONINDEX alone returns iIcon = 0 on some systems, which makes
             // every item render the generic blank-page icon. Requesting SHGFI_ICON as well makes
             // the shell resolve the real system image list index into iIcon.
-            bool isSta = false;
-            try { isSta = System.Threading.Thread.CurrentThread.GetApartmentState() == System.Threading.ApartmentState.STA; }
-            catch { }
-            if (isSta)
+            // Use raw IntPtr + comctl32 ImageList_GetIcon instead of an IImageList RCW:
+            // SHGetImageList returns a process-wide singleton pointer, so an RCW bound to
+            // one STA apartment throws InvalidCastException (E_NOINTERFACE) when another
+            // STA thread calls SHGetImageList concurrently.
+            try
             {
-                try
+                SHFILEINFO shinfo = new SHFILEINFO();
+                uint flags = SHGFI_ICON | SHGFI_SYSICONINDEX | (large ? SHGFI_LARGEICON : SHGFI_SMALLICON);
+                IntPtr res = SHGetFileInfo(path, 0, ref shinfo, (uint)Marshal.SizeOf(shinfo), flags);
+                if (res != IntPtr.Zero)
                 {
-                    SHFILEINFO shinfo = new SHFILEINFO();
-                    uint flags = SHGFI_ICON | SHGFI_SYSICONINDEX | (large ? SHGFI_LARGEICON : SHGFI_SMALLICON);
-                    IntPtr res = SHGetFileInfo(path, 0, ref shinfo, (uint)Marshal.SizeOf(shinfo), flags);
-                    if (res != IntPtr.Zero)
+                    if (shinfo.hIcon != IntPtr.Zero) DestroyIcon(shinfo.hIcon);
+                    Guid iidImageList = IID_IImageList;
+                    IntPtr himl = IntPtr.Zero;
+                    bool gotHiml = false;
+                    try
                     {
-                        if (shinfo.hIcon != IntPtr.Zero) DestroyIcon(shinfo.hIcon);
-                        Guid iidImageList = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
-                        IImageList iml;
-                        int hres = SHGetImageList(large ? SHIL_JUMBO : SHIL_EXTRALARGE, ref iidImageList, out iml);
-                        if (hres == 0 && iml != null)
+                        int hres = SHGetImageList(large ? SHIL_JUMBO : SHIL_EXTRALARGE, ref iidImageList, out himl);
+                        gotHiml = hres == 0 && himl != IntPtr.Zero;
+                        if (gotHiml)
                         {
-                            IntPtr hIcon = IntPtr.Zero;
-                            iml.GetIcon(shinfo.iIcon, ILD_TRANSPARENT, ref hIcon);
+                            IntPtr hIcon = ImageList_GetIcon(himl, shinfo.iIcon, (uint)ILD_TRANSPARENT);
                             if (hIcon != IntPtr.Zero)
                             {
                                 Icon icon = (Icon)Icon.FromHandle(hIcon).Clone();
@@ -524,27 +505,34 @@ namespace WinPanel
                             }
                         }
                     }
-                }
-                catch (InvalidCastException ex)
-                {
-                    if (System.Threading.Interlocked.Exchange(ref imlErrorLogged, 1) == 0)
-                        AppLog.Write("IconExtractor.GetIcon (iml, suppressed after first)", ex);
-                }
-                catch (Exception ex)
-                {
-                    AppLog.Write("IconExtractor.GetIcon (iml)", ex);
-                }
-
-                // High-res shell fallback before dropping down to 32x32 SHGetFileInfo.
-                if (large)
-                {
-                    try
+                    finally
                     {
-                        Bitmap crisp = ShellItemApi.GetShellIcon(path, 256);
-                        if (crisp != null) return crisp;
+                        if (gotHiml) { try { Marshal.Release(himl); } catch { } }
                     }
-                    catch { }
                 }
+            }
+            catch (InvalidCastException ex)
+            {
+                if (System.Threading.Interlocked.Exchange(ref imlErrorLogged, 1) == 0)
+                    AppLog.Write("IconExtractor.GetIcon (iml, suppressed after first)", ex);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("IconExtractor.GetIcon (iml)", ex);
+            }
+
+            // High-res shell fallback (STA preferred) before dropping down to 32x32 SHGetFileInfo.
+            bool isSta = false;
+            try { isSta = System.Threading.Thread.CurrentThread.GetApartmentState() == System.Threading.ApartmentState.STA; }
+            catch { }
+            if (isSta && large)
+            {
+                try
+                {
+                    Bitmap crisp = ShellItemApi.GetShellIcon(path, 256);
+                    if (crisp != null) return crisp;
+                }
+                catch { }
             }
 
             // Fallback
@@ -668,15 +656,16 @@ namespace WinPanel
             finally { src.UnlockBits(bd); }
         }
 
-        public static Bitmap TrimTransparent(Bitmap src)
-        {
-            bool allTransparent;
-            return TrimTransparent(src, out allTransparent);
-        }
-
         internal static Bitmap TrimTransparent(Bitmap src, out bool allTransparent)
         {
+            int solidPixels;
+            return TrimTransparent(src, out allTransparent, out solidPixels, 1);
+        }
+
+        internal static Bitmap TrimTransparent(Bitmap src, out bool allTransparent, out int solidPixels, int minSolidPixels)
+        {
             allTransparent = false;
+            solidPixels = 0;
             int w = src.Width, h = src.Height;
             int minX = w, minY = h, maxX = -1, maxY = -1;
             var bd = src.LockBits(new Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
@@ -692,6 +681,7 @@ namespace WinPanel
                     {
                         if (bytes[rowStart + x * 4 + 3] > 16)
                         {
+                            solidPixels++;
                             if (x < minX) minX = x;
                             if (y < minY) minY = y;
                             if (x > maxX) maxX = x;
@@ -705,10 +695,10 @@ namespace WinPanel
                 src.UnlockBits(bd);
             }
 
-            if (maxX < 0)
+            if (maxX < 0 || solidPixels < minSolidPixels)
             {
-                allTransparent = true;
-                return src; // caller checks allTransparent and disposes if undesired
+                allTransparent = maxX < 0;
+                return src; // caller disposes when allTransparent or solidPixels < minSolidPixels
             }
             var outBmp = src.Clone(new Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1), src.PixelFormat);
             src.Dispose();
