@@ -5489,10 +5489,10 @@ namespace WinPanel
         // them in from the extraction queue (the flicker on every move).
         internal static bool TryGetCachedIconForItem(ShortcutItem item, out Image img)
         {
-            return TryGetCachedIconForItem(item, false, false, out img);
+            return TryGetCachedIconForItem(item, false, out img);
         }
 
-        internal static bool TryGetCachedIconForItem(ShortcutItem item, bool isChild, bool acquireForUi, out Image img)
+        internal static bool TryGetCachedIconForItem(ShortcutItem item, bool acquireForUi, out Image img)
         {
             img = null;
             try
@@ -5538,13 +5538,6 @@ namespace WinPanel
                     if (!string.IsNullOrEmpty(p))
                     {
                         string low = p.ToLowerInvariant();
-                        if (isChild)
-                        {
-                            img = acquireForUi
-                                ? MediaThumbAcquire("mediathumb|" + low + "|48")
-                                : MediaThumbGet("mediathumb|" + low + "|48");
-                            if (img != null) return true;
-                        }
                         img = acquireForUi
                             ? MediaThumbAcquire("mediathumb|" + low + "|256")
                             : MediaThumbGet("mediathumb|" + low + "|256");
@@ -5562,12 +5555,6 @@ namespace WinPanel
                         }
                     }
                     return false;
-                }
-                if (isChild)
-                {
-                    return acquireForUi
-                        ? IconExtractor.TryAcquireCachedAuto(item.Path, false, out img)
-                        : IconExtractor.TryGetCachedAuto(item.Path, false, out img);
                 }
                 return acquireForUi
                     ? IconExtractor.TryAcquireCachedAuto(item.Path, true, out img)
@@ -5951,13 +5938,11 @@ namespace WinPanel
                             bimg = IconExtractor.LoadAny(typeIcon);
                         else
                         {
-                            // Mini-grid child tiles draw at ~16-24px: 48x48 saves ~28x RAM
-                            // and disk cache size compared to 256x256 jumbo icons.
-                            bimg = LoadMediaThumbnail(child.Path, 48, cfolder);
+                            bimg = LoadMediaThumbnail(child.Path, 96, cfolder);
                             if (bimg == null && cfolder)
                                 bimg = GetFolderIconImage();
                             if (bimg == null)
-                                bimg = IconExtractor.GetIconAuto(child.Path, false);
+                                bimg = IconExtractor.GetIconAuto(child.Path, true);
                         }
                     }
                 }
@@ -9521,7 +9506,7 @@ namespace WinPanel
                     var child = item.Children[i];
                     int idx = i;
                     Image cachedChild;
-                    if (TryGetCachedIconForItem(child, true, true, out cachedChild))
+                    if (TryGetCachedIconForItem(child, true, out cachedChild))
                         tile.ChildIcons[idx] = cachedChild;
                     else
                         DispatchFolderChildIcon(tile, child, idx);
@@ -9530,7 +9515,7 @@ namespace WinPanel
             else
             {
                 Image cachedIcon;
-                if (TryGetCachedIconForItem(item, false, true, out cachedIcon))
+                if (TryGetCachedIconForItem(item, true, out cachedIcon))
                 {
                     tile.IconImage = cachedIcon;
                 }
@@ -12774,7 +12759,7 @@ namespace WinPanel
 
                                 if (childImg != null)
                                 {
-                                    IconExtractor.DrawFitShared(e.Graphics, childImg, new Rectangle(cx, cy, miniSize, miniSize), true);
+                                    IconExtractor.DrawFitShared(e.Graphics, childImg, new Rectangle(cx, cy, miniSize, miniSize), MainForm.IsAnyDragging);
                                 }
                             }
                             catch { }

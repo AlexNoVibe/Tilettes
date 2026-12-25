@@ -193,13 +193,6 @@ namespace WinPanel
         internal static void DrawFitShared(Graphics g, Image img, Rectangle dest, bool fastScale)
         {
             if (img == null) return;
-            bool shared;
-            lock (CacheGate) { shared = SharedRefCounts.ContainsKey(img); }
-            if (!shared)
-            {
-                DrawFit(g, img, dest, fastScale);
-                return;
-            }
             lock (CacheGate)
             {
                 DrawFit(g, img, dest, fastScale);
@@ -1211,18 +1204,17 @@ namespace WinPanel
             int dh = Math.Max(1, (int)Math.Round(img.Height * scale));
             int x = dest.X + (dest.Width - dw) / 2;
             int y = dest.Y + (dest.Height - dh) / 2;
-            if (fastScale || (dw <= 48 && dh <= 48 && img.Width <= 96 && img.Height <= 96))
+            if (fastScale)
             {
                 g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
                 g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
             }
             else
             {
-                // The icons arrive at 96-256px and land on a ~50-70px tile: GDI+'s
-                // default bilinear sampling drops most of the source rows on such a
-                // downscale and leaves the glyph edges smudged. High quality
-                // bicubic averages the whole area instead - the flat-color folder
-                // glyphs stay crisp, photo thumbnails gain detail.
+                // The icons arrive at 96-256px and land on a ~50-70px tile (or
+                // mini-grid cells inside folders): GDI+'s bilinear sampling drops
+                // source rows on downscale and leaves glyph edges smudged. Always
+                // use HighQualityBicubic at rest so every tile and folder icon stays crisp.
                 g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
                 g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
             }

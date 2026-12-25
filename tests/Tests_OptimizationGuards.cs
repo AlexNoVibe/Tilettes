@@ -39,6 +39,7 @@ namespace WinPanel.Tests
             if (Runner.Group(filter, "TestTextCachePartialEviction", TestTextCachePartialEviction)) ran++;
             if (Runner.Group(filter, "TestGroupCacheVersionAndDisposeTree", TestGroupCacheVersionAndDisposeTree)) ran++;
             if (Runner.Group(filter, "TestSharedDrawAndCloneConcurrency", TestSharedDrawAndCloneConcurrency)) ran++;
+            if (Runner.Group(filter, "TestDrawFitSharpAtRest", TestDrawFitSharpAtRest)) ran++;
             return ran;
         }
 
@@ -1374,6 +1375,27 @@ namespace WinPanel.Tests
             finally
             {
                 IconExtractor.ReleaseImage(bmp);
+            }
+        }
+
+        // Regression test: DrawFit must keep HighQualityBicubic at rest (even on small <=48px targets)
+        // and only drop to Bilinear when fastScale is explicitly requested (during drag).
+        private static void TestDrawFitSharpAtRest()
+        {
+            using (var src = new Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var canvas = new Bitmap(48, 48, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(canvas))
+            {
+                IconExtractor.DrawFit(g, src, new Rectangle(0, 0, 32, 32), false);
+                Runner.Check("DrawFit: HighQualityBicubic at rest for 32x32 target",
+                    g.InterpolationMode == System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic &&
+                    g.PixelOffsetMode == System.Drawing.Drawing2D.PixelOffsetMode.HighQuality,
+                    g.InterpolationMode.ToString());
+
+                IconExtractor.DrawFit(g, src, new Rectangle(0, 0, 32, 32), true);
+                Runner.Check("DrawFit: Bilinear only when fastScale=true",
+                    g.InterpolationMode == System.Drawing.Drawing2D.InterpolationMode.Bilinear,
+                    g.InterpolationMode.ToString());
             }
         }
     }
