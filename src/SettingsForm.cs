@@ -18,6 +18,8 @@ namespace WinPanel
         private NumericUpDown numY;
         private CheckBox chkMinimizeToTray;
         private ComboBox cmbFolders;
+        private NumericUpDown numFolderPopupCols;
+        private ComboBox cmbOpenContaining;
         private ComboBox cmbShowTab;
         private TextBox txtHotkey;        // click-and-press hotkey capture field
         private string hotkeyValue;       // canonical "Ctrl+Alt+F5" / "None"
@@ -45,6 +47,8 @@ namespace WinPanel
 
         private NumericUpDown numIconScale;
         private NumericUpDown numFuzzy, numSearchBoxFont, numSearchResultsFont;
+        private Button btnSearchBoxFontColor, btnSearchResultsFontColor;
+        private ComboBox cmbSearchBoxFont, cmbSearchResultsFont;
         private NumericUpDown numSearchPastLimit, numSearchRegularLimit;
         private CheckBox chkSearchMeta, chkSearchPaths, chkSearchDesc, chkSearchStart;
         private ComboBox cmbTileOpen, cmbSearchOpen;
@@ -472,6 +476,47 @@ namespace WinPanel
             var lblExit = new Label { Text = Loc.S("sec idle", "сек простоя"), Left = 412, Top = y, Width = 120 };
             Tip(cmbFolders, "Where virtual folder groups on the Tilettes panel open their contents", "Где открывать содержимое папок-групп на панели Плиточек");
             Tip(numFolderExit, "Return from a folder after this many seconds without activity (0 = off)", "Выходить из папки после стольких секунд без активности (0 = выкл)");
+            y += 30;
+
+            var lblPopupCols = new Label { Text = Loc.S("Popup width (cols):", "Ширина вспл. окна (столб.):"), Left = 20, Top = y, Width = 145, AutoEllipsis = true };
+            numFolderPopupCols = new NumericUpDown
+            {
+                Left = 170,
+                Top = y - 2,
+                Width = 60,
+                Minimum = 1,
+                Maximum = 12,
+                Value = Math.Max(1, Math.Min(12, settings.FolderPopupColumns > 0 ? settings.FolderPopupColumns : 4)),
+                BackColor = panelColor,
+                ForeColor = textColor,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            Tip(numFolderPopupCols,
+                "Maximum number of tile columns in a folder popup window (global setting, default 4)",
+                "Максимальное число столбцов во всплывающем окне папки (глобально, по умолчанию 4)");
+            Action syncPopupColsEnabled = () =>
+            {
+                bool isPopup = cmbFolders.SelectedIndex == 1;
+                numFolderPopupCols.Enabled = isPopup;
+                lblPopupCols.ForeColor = isPopup ? textColor : UiPalette.Dim;
+            };
+            cmbFolders.SelectedIndexChanged += (s, e) => syncPopupColsEnabled();
+            syncPopupColsEnabled();
+            scrollPanel.Controls.Add(lblPopupCols);
+            scrollPanel.Controls.Add(numFolderPopupCols);
+            y += 30;
+
+            var lblOpenContaining = new Label { Text = Loc.S("Open containing:", "Содержащая папка:"), Left = 20, Top = y, Width = 145, AutoEllipsis = true };
+            cmbOpenContaining = new ComboBox { Left = 170, Top = y - 2, Width = 290, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = panelColor, ForeColor = textColor };
+            cmbOpenContaining.Items.Add(Loc.S("Tile file (in ico folder)", "Файл плитки (в папке ico)"));
+            cmbOpenContaining.Items.Add(Loc.S("Source shortcut (skip ico folder)", "Исходный ярлык (минуя ico)"));
+            cmbOpenContaining.Items.Add(Loc.S("Final target file (end of chain)", "Целевой файл (конец цепочки)"));
+            cmbOpenContaining.SelectedIndex = Math.Max(0, Math.Min(2, settings.OpenContainingFolderMode));
+            Tip(cmbOpenContaining,
+                "Which file to reveal for \"Open containing folder\": the panel's copy in ico\\, the next shortcut/file after ico\\ (default), or the final target at the end of the .lnk chain.",
+                "Какой файл показывать по «Открыть содержащую папку»: копию в ico\\, следующий ярлык/файл после ico\\ (по умолчанию) или конечный целевой файл в конце цепочки .lnk.");
+            scrollPanel.Controls.Add(lblOpenContaining);
+            scrollPanel.Controls.Add(cmbOpenContaining);
             y += 30;
 
             // 2) File manager for opening disk folders on left-click / "Open containing folder".
@@ -974,26 +1019,13 @@ namespace WinPanel
             scrollPanel.Controls.Add(chkSaveHistory);
             scrollPanel.Controls.Add(btnClearHistory);
             y += 26;
-            var lblSearchFonts = new Label { Text = "Search fonts:", Left = 20, Top = y, Width = 125 };
-            numSearchBoxFont = new NumericUpDown { Left = 150, Top = y - 2, Width = 50, Minimum = 7, Maximum = 30, Value = Math.Max(7, Math.Min(30, settings.SearchBoxFontSize)), BackColor = panelColor, ForeColor = textColor, BorderStyle = BorderStyle.FixedSingle };
-            var lblSearchBoxFont = new Label { Text = Loc.S("box", "строка поиска"), Left = 205, Top = y, Width = 150 };
-            numSearchResultsFont = new NumericUpDown { Left = 360, Top = y - 2, Width = 45, Minimum = 7, Maximum = 30, Value = Math.Max(7, Math.Min(30, settings.SearchResultsFontSize)), BackColor = panelColor, ForeColor = textColor, BorderStyle = BorderStyle.FixedSingle };
-            Tip(numSearchBoxFont, "Font size of the search box", "Размер шрифта строки поиска");
-            Tip(numSearchResultsFont, "Font size of the search results list", "Размер шрифта списка результатов");
-            var lblSearchResultsFont = new Label { Text = Loc.S("results", "результаты"), Left = 410, Top = y, Width = 150 };
             scrollPanel.Controls.Add(lblFuzzy);
             scrollPanel.Controls.Add(numFuzzy);
             scrollPanel.Controls.Add(chkSearchMeta);
             scrollPanel.Controls.Add(chkSearchPaths);
             scrollPanel.Controls.Add(chkSearchDesc);
             scrollPanel.Controls.Add(chkSearchStart);
-            scrollPanel.Controls.Add(lblSearchFonts);
-            scrollPanel.Controls.Add(numSearchBoxFont);
-            scrollPanel.Controls.Add(lblSearchBoxFont);
-            scrollPanel.Controls.Add(numSearchResultsFont);
-            scrollPanel.Controls.Add(lblSearchResultsFont);
 
-            y += 30;
             var lblSearchPastLimit = new Label { Text = Loc.S("Past search limit:", "Лимит прошлого поиска:"), Left = 20, Top = y, Width = 180 };
             numSearchPastLimit = new NumericUpDown { Left = 205, Top = y - 2, Width = 55, Minimum = 1, Maximum = 200, Value = Math.Max(1, Math.Min(200, settings.SearchPastResultsLimit)), BackColor = panelColor, ForeColor = textColor, BorderStyle = BorderStyle.FixedSingle };
             Tip(numSearchPastLimit, "Maximum number of past-search entries shown above results", "Максимальное число записей «прошлого поиска» над результатами");
@@ -1005,7 +1037,7 @@ namespace WinPanel
             scrollPanel.Controls.Add(lblSearchRegularLimit);
             scrollPanel.Controls.Add(numSearchRegularLimit);
 
-            y += 66; // the search limits row must not overlap the file type buttons below
+            y += 66; // the search limits row must not overlap the controls below
 
             // Search result open mode (settings): double click (classic) or single click.
             var lblSearchOpen = new Label { Text = Loc.S("Open results:", "Открытие результатов:"), Left = 20, Top = y, Width = 150 };
@@ -1018,6 +1050,18 @@ namespace WinPanel
             scrollPanel.Controls.Add(lblSearchOpen);
             scrollPanel.Controls.Add(cmbSearchOpen);
             y += 30;
+
+            y = AddSection("Search fonts", "Шрифты поиска", y);
+            AddFontRow(Loc.S("Search box:", "Поле поиска:"), y,
+                settings.SearchBoxFontSize, settings.SearchBoxFontColor, settings.SearchBoxFontName,
+                out numSearchBoxFont, out btnSearchBoxFontColor, out cmbSearchBoxFont);
+            Tip(numSearchBoxFont, "Font size of the search box", "Размер шрифта строки поиска");
+            y += 30;
+            AddFontRow(Loc.S("Results:", "Результаты:"), y,
+                settings.SearchResultsFontSize, settings.SearchResultsFontColor, settings.SearchResultsFontName,
+                out numSearchResultsFont, out btnSearchResultsFontColor, out cmbSearchResultsFont);
+            Tip(numSearchResultsFont, "Font size of the search results list", "Размер шрифта списка результатов");
+            y += 34;
 
             y = AddSection("File types & explorer", "Типы файлов и проводник", y);
             var lblTypes = new Label { Text = "File types:", Left = 20, Top = y, Width = 92 };
@@ -1789,7 +1833,7 @@ namespace WinPanel
         private void AddFontRow(string labelText, int y, int size, string colorHex, string family,
             out NumericUpDown numSize, out Button colorBtn, out ComboBox combo)
         {
-            var lbl = new Label { Text = labelText, Left = 20, Top = y, Width = 100 };
+            var lbl = new Label { Text = labelText, Left = 20, Top = y, Width = 102, AutoEllipsis = true };
             numSize = new NumericUpDown { Left = 125, Top = y - 2, Width = 45, Maximum = 24, Minimum = 6, Value = Math.Max(6, Math.Min(24, size)), BackColor = panelColor, ForeColor = textColor, BorderStyle = BorderStyle.FixedSingle };
             Tip(numSize, "Caption size", "Размер подписей");
 
@@ -1926,6 +1970,8 @@ namespace WinPanel
                 : "";
             settings.MinimizeToTray = chkMinimizeToTray.Checked;
             settings.OpenFoldersInPopup = cmbFolders.SelectedIndex == 1;
+            settings.FolderPopupColumns = (int)numFolderPopupCols.Value;
+            settings.OpenContainingFolderMode = Math.Max(0, Math.Min(2, cmbOpenContaining.SelectedIndex));
             string fmPreset = GetFolderOpenPresetKey();
             if (fmPreset == "explorer")
             {
@@ -2018,7 +2064,11 @@ namespace WinPanel
             settings.SearchInDesc = chkSearchDesc.Checked;
             settings.SearchInStart = chkSearchStart.Checked;
             settings.SearchBoxFontSize = (int)numSearchBoxFont.Value;
+            settings.SearchBoxFontColor = ColorValue(btnSearchBoxFontColor, settings.SearchBoxFontColor);
+            settings.SearchBoxFontName = FamilyValue(cmbSearchBoxFont, settings.SearchBoxFontName);
             settings.SearchResultsFontSize = (int)numSearchResultsFont.Value;
+            settings.SearchResultsFontColor = ColorValue(btnSearchResultsFontColor, settings.SearchResultsFontColor);
+            settings.SearchResultsFontName = FamilyValue(cmbSearchResultsFont, settings.SearchResultsFontName);
             settings.FolderAutoExitSeconds = (int)numFolderExit.Value;
             settings.Language = Loc.Languages[Math.Max(0, Math.Min(Loc.Languages.Length - 1, cmbLang.SelectedIndex))];
             settings.SearchLangPair = Loc.Languages[Math.Max(0, Math.Min(Loc.Languages.Length - 1, cmbSearchPair.SelectedIndex))];

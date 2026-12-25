@@ -14,6 +14,11 @@ namespace WinPanel
         public int WindowY { get; set; }
         public bool MinimizeToTray { get; set; }
         public bool OpenFoldersInPopup { get; set; }
+        // Max columns in popup folder windows (1..12, default 4).
+        public int FolderPopupColumns { get; set; }
+        // What "Open containing folder" reveals for shortcuts:
+        // 0 = tile file (inside ico\), 1 = source shortcut skipping ico\ (default), 2 = final target file.
+        public int OpenContainingFolderMode { get; set; }
         // Opt-in: re-home the panel to the current virtual desktop on every
         // show. Off by default - on systems without the desktop COM component
         // the re-home falls back to recreating the window handle, a burst of
@@ -103,7 +108,11 @@ namespace WinPanel
         // Include the mirrored Start Menu tab ("Пуск") in panel search results.
         public bool SearchInStart { get; set; }
         public int SearchBoxFontSize { get; set; }
+        public string SearchBoxFontColor { get; set; }
+        public string SearchBoxFontName { get; set; }
         public int SearchResultsFontSize { get; set; }
+        public string SearchResultsFontColor { get; set; }
+        public string SearchResultsFontName { get; set; }
         // Maximum number of past-search entries to show above results (0 = unlimited)
         public int SearchPastResultsLimit { get; set; }
         // Maximum number of regular search results to show (0 = unlimited)
@@ -204,6 +213,8 @@ namespace WinPanel
             WindowY = 100;
             MinimizeToTray = true;
             OpenFoldersInPopup = false;
+            FolderPopupColumns = 4;
+            OpenContainingFolderMode = 1;
             MoveToCurrentDesktopOnShow = false;
             // First-run defaults: grid visible and adding icons (edit mode) allowed.
             EditMode = true;
@@ -235,7 +246,11 @@ namespace WinPanel
             SearchInDesc = true;
             SearchInStart = true;
             SearchBoxFontSize = 14;
+            SearchBoxFontColor = "";
+            SearchBoxFontName = "Segoe UI";
             SearchResultsFontSize = 14;
+            SearchResultsFontColor = "";
+            SearchResultsFontName = "Segoe UI";
             SearchPastResultsLimit = 10;
             SearchRegularResultsLimit = 30;
 
@@ -456,6 +471,10 @@ namespace WinPanel
                 if (int.TryParse(read("WindowY"), out y)) s.WindowY = y;
                 if (bool.TryParse(read("MinimizeToTray"), out m)) s.MinimizeToTray = m;
                 if (bool.TryParse(read("OpenFoldersInPopup"), out fp)) s.OpenFoldersInPopup = fp;
+                int fpc;
+                if (int.TryParse(read("FolderPopupColumns"), out fpc)) s.FolderPopupColumns = Math.Max(1, Math.Min(12, fpc));
+                int ocfm;
+                if (int.TryParse(read("OpenContainingFolderMode"), out ocfm)) s.OpenContainingFolderMode = Math.Max(0, Math.Min(2, ocfm));
                 if (bool.TryParse(read("MoveToCurrentDesktopOnShow"), out mtd)) s.MoveToCurrentDesktopOnShow = mtd;
                 if (bool.TryParse(read("EditMode"), out em)) s.EditMode = em;
                 int ems;
@@ -520,6 +539,10 @@ namespace WinPanel
                 int sbfs, srfs;
                 if (int.TryParse(read("SearchBoxFontSize"), out sbfs)) s.SearchBoxFontSize = sbfs;
                 if (int.TryParse(read("SearchResultsFontSize"), out srfs)) s.SearchResultsFontSize = srfs;
+                string sbfc = read("SearchBoxFontColor"); if (sbfc != null) s.SearchBoxFontColor = sbfc;
+                string sbfn = read("SearchBoxFontName"); if (!string.IsNullOrEmpty(sbfn)) s.SearchBoxFontName = sbfn;
+                string srfc = read("SearchResultsFontColor"); if (srfc != null) s.SearchResultsFontColor = srfc;
+                string srfn = read("SearchResultsFontName"); if (!string.IsNullOrEmpty(srfn)) s.SearchResultsFontName = srfn;
 
                 if (int.TryParse(read("GridTransparency"), out gt)) s.GridTransparency = gt;
                 if (int.TryParse(read("AuraTransparency"), out gt)) s.AuraTransparency = Math.Max(0, Math.Min(100, gt));
@@ -640,6 +663,8 @@ namespace WinPanel
                     "WindowY=" + WindowY,
                     "MinimizeToTray=" + MinimizeToTray,
                     "OpenFoldersInPopup=" + OpenFoldersInPopup,
+                    "FolderPopupColumns=" + FolderPopupColumns,
+                    "OpenContainingFolderMode=" + OpenContainingFolderMode,
                     "MoveToCurrentDesktopOnShow=" + MoveToCurrentDesktopOnShow,
                     "EditMode=" + EditMode,
                     "EditModeState=" + EditModeState,
@@ -674,7 +699,11 @@ namespace WinPanel
                     "SearchInDesc=" + SearchInDesc,
                     "SearchInStart=" + SearchInStart,
                     "SearchBoxFontSize=" + SearchBoxFontSize,
+                    "SearchBoxFontColor=" + (SearchBoxFontColor == null ? "" : SearchBoxFontColor),
+                    "SearchBoxFontName=" + (string.IsNullOrEmpty(SearchBoxFontName) ? "Segoe UI" : SearchBoxFontName),
                     "SearchResultsFontSize=" + SearchResultsFontSize,
+                    "SearchResultsFontColor=" + (SearchResultsFontColor == null ? "" : SearchResultsFontColor),
+                    "SearchResultsFontName=" + (string.IsNullOrEmpty(SearchResultsFontName) ? "Segoe UI" : SearchResultsFontName),
                     "SearchPastResultsLimit=" + SearchPastResultsLimit,
                     "SearchRegularResultsLimit=" + SearchRegularResultsLimit,
                     "GridTransparency=" + GridTransparency,

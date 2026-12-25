@@ -179,6 +179,7 @@ namespace WinPanel
             bool canMoveOutOfFolder, Action onMoveOutOfFolder,
             Action onOpenContainingFolder,
             Action onOpenShortcutLocation,
+            Action onOpenShortcutChain,
             Action onOpenMiniExplorer,
             Action onSize1, Action onSize2, Action onSize3, Action onSize4,
             Action onRemove, Action onRename, Action onChangeIcon,
@@ -196,7 +197,7 @@ namespace WinPanel
                 // sense (remove the dead tile, rename it, open the parent...).
                 // A silent "nothing happens" looked like the tile not existing.
                 ShowOwnMenuFallback(x, y, handle, editMode, descriptionLabel, onEditDescription,
-                    canMoveOutOfFolder, onMoveOutOfFolder, onOpenContainingFolder, onOpenShortcutLocation, onOpenMiniExplorer,
+                    canMoveOutOfFolder, onMoveOutOfFolder, onOpenContainingFolder, onOpenShortcutLocation, onOpenShortcutChain, onOpenMiniExplorer,
                     onSize1, onSize2, onSize3, onSize4, onSize5, onSize6,
                     onRemove, onRename, onChangeIcon, auraLabel, onAura, moveToTabs, onMoveToTab);
                 return;
@@ -266,6 +267,8 @@ namespace WinPanel
                                 InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 5, Loc.S("Change Icon"), marker);
                                 if (!string.IsNullOrEmpty(auraLabel) && onAura != null)
                                     InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 15, auraLabel, marker);
+                                if (onOpenShortcutChain != null)
+                                    InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 17, Loc.S("Shortcut chain...", "Стек цепочки ярлыка..."), marker);
                                 InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 6, Loc.S("Remove from Panel"), marker);
 
                                 // "Move to tab": a submenu listing the other tabs.
@@ -287,10 +290,13 @@ namespace WinPanel
                                 }
                             }
 
-                            if (onOpenShortcutLocation != null)
+                            if (onOpenShortcutLocation != null || (!editMode && onOpenShortcutChain != null))
                             {
                                 InsertSeparator(hMenu, (uint)GetMenuItemCount(hMenu));
-                                InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 16, Loc.S("Open shortcut location", "Открыть папку ярлыка"), marker);
+                                if (!editMode && onOpenShortcutChain != null)
+                                    InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 17, Loc.S("Shortcut chain...", "Стек цепочки ярлыка..."), marker);
+                                if (onOpenShortcutLocation != null)
+                                    InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 16, Loc.S("Open shortcut location", "Открыть папку ярлыка"), marker);
                             }
 
                             ContextMenuHook hook = new ContextMenuHook(handle, contextMenu);
@@ -344,6 +350,7 @@ namespace WinPanel
                             }
                             else if (cmd == customIdStart + 7) { if (onOpenContainingFolder != null) onOpenContainingFolder(); }
                             else if (cmd == customIdStart + 16) { if (onOpenShortcutLocation != null) onOpenShortcutLocation(); }
+                            else if (cmd == customIdStart + 17) { if (onOpenShortcutChain != null) onOpenShortcutChain(); }
                             else if (cmd == customIdStart + 8) { if (onMoveOutOfFolder != null) onMoveOutOfFolder(); }
                             else if (cmd == customIdStart + 9) { if (onOpenMiniExplorer != null) onOpenMiniExplorer(); }
                             else if (cmd == customIdStart) { if (onSize1 != null) onSize1(); }
@@ -396,7 +403,7 @@ namespace WinPanel
         private static void ShowOwnMenuFallback(int x, int y, IntPtr handle, bool editMode,
             string descriptionLabel, Action onEditDescription,
             bool canMoveOutOfFolder, Action onMoveOutOfFolder,
-            Action onOpenContainingFolder, Action onOpenShortcutLocation, Action onOpenMiniExplorer,
+            Action onOpenContainingFolder, Action onOpenShortcutLocation, Action onOpenShortcutChain, Action onOpenMiniExplorer,
             Action onSize1, Action onSize2, Action onSize3, Action onSize4,
             Action onSize5, Action onSize6,
             Action onRemove, Action onRename, Action onChangeIcon,
@@ -432,6 +439,8 @@ namespace WinPanel
                     if (onChangeIcon != null) m.MenuItems.Add(Loc.S("Change Icon"), (s2, e2) => onChangeIcon());
                     if (!string.IsNullOrEmpty(auraLabel) && onAura != null)
                         m.MenuItems.Add(auraLabel, (s2, e2) => onAura());
+                    if (onOpenShortcutChain != null)
+                        m.MenuItems.Add(Loc.S("Shortcut chain...", "Стек цепочки ярлыка..."), (s2, e2) => onOpenShortcutChain());
                     if (onRemove != null) m.MenuItems.Add(Loc.S("Remove from Panel"), (s2, e2) => onRemove());
                     if (moveToTabs != null && moveToTabs.Length > 0 && onMoveToTab != null)
                     {
@@ -443,10 +452,13 @@ namespace WinPanel
                         }
                     }
                 }
-                if (onOpenShortcutLocation != null)
+                if (onOpenShortcutLocation != null || (!editMode && onOpenShortcutChain != null))
                 {
                     m.MenuItems.Add("-");
-                    m.MenuItems.Add(Loc.S("Open shortcut location", "Открыть папку ярлыка"), (s2, e2) => onOpenShortcutLocation());
+                    if (!editMode && onOpenShortcutChain != null)
+                        m.MenuItems.Add(Loc.S("Shortcut chain...", "Стек цепочки ярлыка..."), (s2, e2) => onOpenShortcutChain());
+                    if (onOpenShortcutLocation != null)
+                        m.MenuItems.Add(Loc.S("Open shortcut location", "Открыть папку ярлыка"), (s2, e2) => onOpenShortcutLocation());
                 }
                 if (m.MenuItems.Count > 0)
                 {

@@ -40,6 +40,11 @@ namespace WinPanel.Tests
             if (Runner.Group(filter, "TestGroupCacheVersionAndDisposeTree", TestGroupCacheVersionAndDisposeTree)) ran++;
             if (Runner.Group(filter, "TestSharedDrawAndCloneConcurrency", TestSharedDrawAndCloneConcurrency)) ran++;
             if (Runner.Group(filter, "TestDrawFitSharpAtRest", TestDrawFitSharpAtRest)) ran++;
+            if (Runner.Group(filter, "TestOpenContainingFolderModeSettingsAndResolve", TestOpenContainingFolderModeSettingsAndResolve)) ran++;
+            if (Runner.Group(filter, "TestLnkDetailsArgumentsAndChainSteps", TestLnkDetailsArgumentsAndChainSteps)) ran++;
+            if (Runner.Group(filter, "TestMovedGroupOriginAndPopupColumns", TestMovedGroupOriginAndPopupColumns)) ran++;
+            if (Runner.Group(filter, "TestIsWindowCoveringMonitor", TestIsWindowCoveringMonitor)) ran++;
+            if (Runner.Group(filter, "TestSearchFontsAndPopupColsSettingsRoundTrip", TestSearchFontsAndPopupColsSettingsRoundTrip)) ran++;
             return ran;
         }
 
@@ -1396,6 +1401,311 @@ namespace WinPanel.Tests
                 Runner.Check("DrawFit: Bilinear only when fastScale=true",
                     g.InterpolationMode == System.Drawing.Drawing2D.InterpolationMode.Bilinear,
                     g.InterpolationMode.ToString());
+            }
+        }
+
+        private static byte[] BuildSyntheticLnkWithArgs(string targetPath, string workDir, string args, bool unicode, bool includeIdList)
+        {
+            using (var ms = new MemoryStream())
+            using (var bw = new BinaryWriter(ms))
+            {
+                byte[] header = new byte[0x4C];
+                header[0] = 0x4C;
+                int flags = 0x02; // HasLinkInfo
+                if (includeIdList) flags |= 0x01;
+                if (workDir != null) flags |= 0x10;
+                if (args != null) flags |= 0x20;
+                if (unicode) flags |= 0x80;
+                header[0x14] = (byte)(flags & 0xFF);
+                header[0x15] = (byte)((flags >> 8) & 0xFF);
+                header[0x16] = (byte)((flags >> 16) & 0xFF);
+                header[0x17] = (byte)((flags >> 24) & 0xFF);
+                bw.Write(header);
+
+                if (includeIdList)
+                {
+                    // Fake 6-byte IDList (4 payload bytes + 2-byte terminal zero)
+                    bw.Write((ushort)6);
+                    bw.Write(new byte[] { 0x14, 0x00, 0x1F, 0x50, 0x00, 0x00 });
+                }
+
+                // LinkInfo (ANSI LocalBasePath)
+                byte[] pathBytes = Encoding.Default.GetBytes((targetPath ?? "") + "\0");
+                int linkInfoHeaderSize = 0x1C;
+                int localBaseOff = linkInfoHeaderSize;
+                int commonOff = localBaseOff + pathBytes.Length;
+                byte[] commonBytes = new byte[] { 0 };
+                int linkInfoSize = commonOff + commonBytes.Length;
+                bw.Write(linkInfoSize);
+                bw.Write(linkInfoHeaderSize);
+                bw.Write(1); // VolumeIDAndLocalBasePath
+                bw.Write(0); // VolumeIDOffset
+                bw.Write(localBaseOff);
+                bw.Write(0); // CommonNetworkRelativeLinkOffset
+                bw.Write(commonOff);
+                bw.Write(pathBytes);
+                bw.Write(commonBytes);
+
+                Action<string> writeStr = delegate(string s)
+                {
+                    string v = s ?? "";
+                    bw.Write((ushort)v.Length);
+                    if (unicode) bw.Write(Encoding.Unicode.GetBytes(v));
+                    else bw.Write(Encoding.Default.GetBytes(v));
+                };
+                if (workDir != null) writeStr(workDir);
+                if (args != null) writeStr(args);
+                return ms.ToArray();
+            }
+        }
+
+        private static void TestOpenContainingFolderModeSettingsAndResolve()
+        {
+            string tmp = Path.Combine(Path.GetTempPath(), "tilettes_ocfm_" + Guid.NewGuid().ToString("N"));
+            string icoDir = Path.Combine(tmp, "ico");
+            string deskDir = Path.Combine(tmp, "desk");
+            string appDir = Path.Combine(tmp, "app");
+            Directory.CreateDirectory(icoDir);
+            Directory.CreateDirectory(deskDir);
+            Directory.CreateDirectory(appDir);
+            try
+            {
+                string realExe = Path.Combine(appDir, "game.exe");
+                File.WriteAllText(realExe, "bin");
+                string deskLnk = Path.Combine(deskDir, "game.lnk");
+                File.WriteAllBytes(deskLnk, BuildSyntheticLnkWithArgs(realExe, appDir, "--play", true, false));
+                string icoLnk2 = Path.Combine(icoDir, "copy2.lnk");
+                File.WriteAllBytes(icoLnk2, BuildSyntheticLnkWithArgs(deskLnk, deskDir, null, true, false));
+                string icoLnk1 = Path.Combine(icoDir, "copy1.lnk");
+                File.WriteAllBytes(icoLnk1, BuildSyntheticLnkWithArgs(icoLnk2, icoDir, null, true, false));
+
+                var sDef = new Settings();
+                Runner.CheckEq("OpenContainingFolderMode default is 1 (skip ico)", "1", sDef.OpenContainingFolderMode.ToString());
+
+                string ini = Path.Combine(tmp, "settings.ini");
+                sDef.OpenContainingFolderMode = 2;
+                sDef.Save(ini);
+                Runner.CheckEq("OpenContainingFolderMode round-trip 2", "2", Settings.Load(ini).OpenContainingFolderMode.ToString());
+                sDef.OpenContainingFolderMode = 0;
+                sDef.Save(ini);
+                Runner.CheckEq("OpenContainingFolderMode round-trip 0", "0", Settings.Load(ini).OpenContainingFolderMode.ToString());
+                File.WriteAllText(ini, "[Settings]\r\nOpenContainingFolderMode=9\r\n");
+                Runner.CheckEq("OpenContainingFolderMode clamps high to 2", "2", Settings.Load(ini).OpenContainingFolderMode.ToString());
+                File.WriteAllText(ini, "[Settings]\r\nOpenContainingFolderMode=-3\r\n");
+                Runner.CheckEq("OpenContainingFolderMode clamps low to 0", "0", Settings.Load(ini).OpenContainingFolderMode.ToString());
+
+                Runner.CheckEq("ResolveRevealPath mode 0 stays in ico", icoLnk1, MainForm.ResolveRevealPath(icoLnk1, 0, icoDir));
+                Runner.CheckEq("ResolveRevealPath mode 1 skips all ico hops to deskLnk", deskLnk, MainForm.ResolveRevealPath(icoLnk1, 1, icoDir));
+                Runner.CheckEq("ResolveRevealPath mode 2 resolves to final exe", realExe, MainForm.ResolveRevealPath(icoLnk1, 2, icoDir));
+                Runner.CheckEq("ResolveRevealPath plain file unchanged mode 1", realExe, MainForm.ResolveRevealPath(realExe, 1, icoDir));
+            }
+            finally
+            {
+                try { Directory.Delete(tmp, true); } catch { }
+            }
+        }
+
+        private static void TestLnkDetailsArgumentsAndChainSteps()
+        {
+            string tmp = Path.Combine(Path.GetTempPath(), "tilettes_chain_" + Guid.NewGuid().ToString("N"));
+            string icoDir = Path.Combine(tmp, "ico");
+            string midDir = Path.Combine(tmp, "mid");
+            string appDir = Path.Combine(tmp, "app");
+            Directory.CreateDirectory(icoDir);
+            Directory.CreateDirectory(midDir);
+            Directory.CreateDirectory(appDir);
+            try
+            {
+                string realExe = Path.Combine(appDir, "tool.exe");
+                File.WriteAllText(realExe, "exe");
+
+                byte[] uniBytes = BuildSyntheticLnkWithArgs(realExe, appDir, "--mode=fast --log \"C:\\a b\\x.log\"", true, true);
+                MainForm.LnkDetails dUni = MainForm.ParseLnkDetailsFromBytes(uniBytes);
+                Runner.CheckEq("ParseLnkDetails unicode target with IDList", realExe, dUni.Target);
+                Runner.CheckEq("ParseLnkDetails unicode args with IDList", "--mode=fast --log \"C:\\a b\\x.log\"", dUni.Arguments);
+
+                byte[] ansiBytes = BuildSyntheticLnkWithArgs(realExe, appDir, "-quiet -n 5", false, true);
+                MainForm.LnkDetails dAnsi = MainForm.ParseLnkDetailsFromBytes(ansiBytes);
+                Runner.CheckEq("ParseLnkDetails ansi target with IDList", realExe, dAnsi.Target);
+                Runner.CheckEq("ParseLnkDetails ansi args with IDList", "-quiet -n 5", dAnsi.Arguments);
+
+                // Truncated/corrupt buffer must not throw
+                MainForm.LnkDetails dBad = MainForm.ParseLnkDetailsFromBytes(new byte[] { 0x4C, 0, 0, 0, 1, 2 });
+                Runner.Check("ParseLnkDetails truncated returns empty", string.IsNullOrEmpty(dBad.Target) && string.IsNullOrEmpty(dBad.Arguments), "");
+
+                // Header-only LinkInfo (linkInfoSize == 0x1C) must NOT eat StringData args,
+                // and LinkInfoFlags == 0x02 (network-only) must NOT read garbage LocalBasePath.
+                using (var msH = new MemoryStream())
+                using (var bwH = new BinaryWriter(msH))
+                {
+                    byte[] hdr = new byte[0x4C];
+                    hdr[0] = 0x4C;
+                    int fl = 0x02 | 0x20 | 0x80; // HasLinkInfo | HasArguments | IsUnicode
+                    hdr[0x14] = (byte)fl;
+                    bwH.Write(hdr);
+                    bwH.Write(0x1C); // linkInfoSize == 0x1C (minimal header only)
+                    bwH.Write(0x1C); // linkInfoHeaderSize
+                    bwH.Write(0x02); // CommonNetworkRelativeLinkAndPathSuffix only (no local base)
+                    bwH.Write(0);    // VolumeIDOffset
+                    bwH.Write(0x08); // Non-zero bogus offset inside header
+                    bwH.Write(0);
+                    bwH.Write(0);
+                    string hArgs = "--from-header-only";
+                    bwH.Write((ushort)hArgs.Length);
+                    bwH.Write(Encoding.Unicode.GetBytes(hArgs));
+                    var dHdrOnly = MainForm.ParseLnkDetailsFromBytes(msH.ToArray());
+                    Runner.Check("ParseLnkDetails header-only LinkInfo ignores bogus local path", string.IsNullOrEmpty(dHdrOnly.Target), dHdrOnly.Target ?? "");
+                    Runner.CheckEq("ParseLnkDetails header-only LinkInfo preserves StringData args", hArgs, dHdrOnly.Arguments);
+                }
+
+                // Unicode LocalBasePathOffsetUnicode + CommonPathSuffixUnicode ("C:\" + "Windows\\notepad.exe")
+                using (var msU = new MemoryStream())
+                using (var bwU = new BinaryWriter(msU))
+                {
+                    byte[] hdr = new byte[0x4C];
+                    hdr[0] = 0x4C;
+                    int fl = 0x02 | 0x20 | 0x80; // HasLinkInfo | HasArguments | IsUnicode
+                    hdr[0x14] = (byte)fl;
+                    bwU.Write(hdr);
+                    byte[] baseAnsi = Encoding.Default.GetBytes("C:\\\0");
+                    byte[] sufAnsi = Encoding.Default.GetBytes("Windows\\notepad.exe\0");
+                    byte[] baseUni = Encoding.Unicode.GetBytes("C:\\\0");
+                    byte[] sufUni = Encoding.Unicode.GetBytes("Windows\\notepad.exe\0");
+                    int liHdrSize = 0x24;
+                    int offBaseA = liHdrSize;
+                    int offSufA = offBaseA + baseAnsi.Length;
+                    int offBaseU = offSufA + sufAnsi.Length;
+                    int offSufU = offBaseU + baseUni.Length;
+                    int liSize = offSufU + sufUni.Length;
+                    bwU.Write(liSize);
+                    bwU.Write(liHdrSize);
+                    bwU.Write(1); // VolumeIDAndLocalBasePath
+                    bwU.Write(0);
+                    bwU.Write(offBaseA);
+                    bwU.Write(0);
+                    bwU.Write(offSufA);
+                    bwU.Write(offBaseU);
+                    bwU.Write(offSufU);
+                    bwU.Write(baseAnsi);
+                    bwU.Write(sufAnsi);
+                    bwU.Write(baseUni);
+                    bwU.Write(sufUni);
+                    string uArgs = "-u";
+                    bwU.Write((ushort)uArgs.Length);
+                    bwU.Write(Encoding.Unicode.GetBytes(uArgs));
+                    var dUni2 = MainForm.ParseLnkDetailsFromBytes(msU.ToArray());
+                    Runner.CheckEq("ParseLnkDetails unicode base+suffix", "C:\\Windows\\notepad.exe", dUni2.Target);
+                    Runner.CheckEq("ParseLnkDetails unicode base+suffix args", "-u", dUni2.Arguments);
+                }
+
+                string midLnk = Path.Combine(midDir, "tool.lnk");
+                File.WriteAllBytes(midLnk, uniBytes);
+                string icoLnk = Path.Combine(icoDir, "tool_copy.lnk");
+                File.WriteAllBytes(icoLnk, BuildSyntheticLnkWithArgs(midLnk, midDir, "", true, false));
+
+                var steps = MainForm.BuildLnkChainSteps(icoLnk, icoDir);
+                Runner.CheckEq("BuildLnkChainSteps returns 3 steps", "3", steps.Count.ToString());
+                Runner.CheckEq("Step 0 category ico", "ico", steps[0].Category);
+                Runner.CheckEq("Step 1 category lnk", "lnk", steps[1].Category);
+                Runner.CheckEq("Step 1 args preserved", "--mode=fast --log \"C:\\a b\\x.log\"", steps[1].Arguments);
+                Runner.CheckEq("Step 2 category target", "target", steps[2].Category);
+                Runner.CheckEq("Step 2 carries launch args", "--mode=fast --log \"C:\\a b\\x.log\"", steps[2].Arguments);
+
+                // Cycle guard
+                string cycA = Path.Combine(midDir, "a.lnk");
+                string cycB = Path.Combine(midDir, "b.lnk");
+                File.WriteAllBytes(cycA, BuildSyntheticLnkWithArgs(cycB, midDir, null, true, false));
+                File.WriteAllBytes(cycB, BuildSyntheticLnkWithArgs(cycA, midDir, null, true, false));
+                var cycSteps = MainForm.BuildLnkChainSteps(cycA, icoDir);
+                Runner.CheckEq("BuildLnkChainSteps cycle stops at 2", "2", cycSteps.Count.ToString());
+
+                Runner.CheckEq("ShortenChainArgs collapses whitespace", "a b c", MainForm.ShortenChainArgs("  a\t\nb   c  ", 20));
+                Runner.CheckEq("ShortenChainArgs truncates with ellipsis", "123456789…", MainForm.ShortenChainArgs("1234567890abcdef", 10));
+            }
+            finally
+            {
+                try { Directory.Delete(tmp, true); } catch { }
+            }
+        }
+
+        private static void TestMovedGroupOriginAndPopupColumns()
+        {
+            var grp = new TileGroup { X = 2, Y = 1, W = 6, H = 3 };
+            Point pNoOverlap = MainForm.ComputeMovedGroupOrigin(grp, new List<TileGroup>(), 16);
+            Runner.CheckEq("MoveGroup no overlap keeps X", "2", pNoOverlap.X.ToString());
+            Runner.CheckEq("MoveGroup no overlap keeps Y", "1", pNoOverlap.Y.ToString());
+
+            var existing = new List<TileGroup> { new TileGroup { X = 0, Y = 1, W = 8, H = 4 } };
+            Point pOverlap = MainForm.ComputeMovedGroupOrigin(grp, existing, 16);
+            Runner.CheckEq("MoveGroup overlap shifts Y below existing", "5", pOverlap.Y.ToString());
+
+            var grpRight = new TileGroup { X = 14, Y = 2, W = 6, H = 3 };
+            Point pClamp = MainForm.ComputeMovedGroupOrigin(grpRight, new List<TileGroup>(), 16);
+            Runner.CheckEq("MoveGroup clamps X inside cols", "10", pClamp.X.ToString());
+
+            var looseItems = new List<ShortcutItem> { new ShortcutItem { GridX = 3, GridY = 2, Size = 2 } };
+            Point pLoose = MainForm.ComputeMovedGroupOrigin(grp, new List<TileGroup>(), looseItems, 16, 20);
+            Runner.CheckEq("MoveGroup avoids loose item overlap", "4", pLoose.Y.ToString());
+
+            var tallGroups = new List<TileGroup> { new TileGroup { X = 0, Y = 1, W = 8, H = 18 } };
+            Point pRowCap = MainForm.ComputeMovedGroupOrigin(grp, tallGroups, null, 16, 20);
+            Runner.CheckEq("MoveGroup clamps Y inside maxRows", "17", pRowCap.Y.ToString());
+
+            Runner.CheckEq("PopupCols default cap 4 for 10 items", "4", FolderPopupForm.ComputePopupColumns(4, 10).ToString());
+            Runner.CheckEq("PopupCols custom 6 for 10 items", "6", FolderPopupForm.ComputePopupColumns(6, 10).ToString());
+            Runner.CheckEq("PopupCols caps at item count", "3", FolderPopupForm.ComputePopupColumns(8, 3).ToString());
+            Runner.CheckEq("PopupCols invalid 0 falls back to 4", "4", FolderPopupForm.ComputePopupColumns(0, 10).ToString());
+            Runner.CheckEq("PopupCols high 99 clamps to 12", "12", FolderPopupForm.ComputePopupColumns(99, 20).ToString());
+            Runner.CheckEq("PopupCols empty folder returns 1", "1", FolderPopupForm.ComputePopupColumns(5, 0).ToString());
+        }
+
+        private static void TestIsWindowCoveringMonitor()
+        {
+            Runner.Check("Fullscreen exact match", MainForm.IsWindowCoveringMonitor(0, 0, 1920, 1080, 0, 0, 1920, 1080), "");
+            Runner.Check("Fullscreen slight overscan", MainForm.IsWindowCoveringMonitor(-8, -8, 1928, 1088, 0, 0, 1920, 1080), "");
+            Runner.Check("Windowed smaller false", !MainForm.IsWindowCoveringMonitor(100, 100, 1280, 720, 0, 0, 1920, 1080), "");
+            Runner.Check("Maximized above taskbar false", !MainForm.IsWindowCoveringMonitor(0, 0, 1920, 1040, 0, 0, 1920, 1080), "");
+            Runner.Check("Empty rect false", !MainForm.IsWindowCoveringMonitor(0, 0, 0, 0, 0, 0, 1920, 1080), "");
+        }
+
+        private static void TestSearchFontsAndPopupColsSettingsRoundTrip()
+        {
+            string tmp = Path.Combine(Path.GetTempPath(), "tilettes_sfont_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmp);
+            try
+            {
+                string ini = Path.Combine(tmp, "settings.ini");
+                var s = new Settings();
+                Runner.CheckEq("FolderPopupColumns default 4", "4", s.FolderPopupColumns.ToString());
+                Runner.CheckEq("SearchBoxFontName default Segoe UI", "Segoe UI", s.SearchBoxFontName);
+                Runner.CheckEq("SearchResultsFontName default Segoe UI", "Segoe UI", s.SearchResultsFontName);
+
+                s.FolderPopupColumns = 7;
+                s.SearchBoxFontSize = 16;
+                s.SearchBoxFontName = "Consolas";
+                s.SearchBoxFontColor = "#112233";
+                s.SearchResultsFontSize = 13;
+                s.SearchResultsFontName = "Tahoma";
+                s.SearchResultsFontColor = "#445566";
+                s.Save(ini);
+
+                var loaded = Settings.Load(ini);
+                Runner.CheckEq("FolderPopupColumns round-trip", "7", loaded.FolderPopupColumns.ToString());
+                Runner.CheckEq("SearchBoxFontSize round-trip", "16", loaded.SearchBoxFontSize.ToString());
+                Runner.CheckEq("SearchBoxFontName round-trip", "Consolas", loaded.SearchBoxFontName);
+                Runner.CheckEq("SearchBoxFontColor round-trip", "#112233", loaded.SearchBoxFontColor);
+                Runner.CheckEq("SearchResultsFontSize round-trip", "13", loaded.SearchResultsFontSize.ToString());
+                Runner.CheckEq("SearchResultsFontName round-trip", "Tahoma", loaded.SearchResultsFontName);
+                Runner.CheckEq("SearchResultsFontColor round-trip", "#445566", loaded.SearchResultsFontColor);
+
+                File.WriteAllText(ini, "[Settings]\r\nFolderPopupColumns=0\r\n");
+                Runner.CheckEq("FolderPopupColumns clamps low to 1", "1", Settings.Load(ini).FolderPopupColumns.ToString());
+                File.WriteAllText(ini, "[Settings]\r\nFolderPopupColumns=99\r\n");
+                Runner.CheckEq("FolderPopupColumns clamps high to 12", "12", Settings.Load(ini).FolderPopupColumns.ToString());
+            }
+            finally
+            {
+                try { Directory.Delete(tmp, true); } catch { }
             }
         }
     }

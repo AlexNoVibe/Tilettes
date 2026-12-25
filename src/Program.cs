@@ -187,7 +187,11 @@ namespace WinPanel
         private Font uiBtnFont11Bold;
         private Font uiBtnFont12Bold;
         private int cachedSearchBoxFontSize = -1;
+        private string cachedSearchBoxFontFamily;
         private Font cachedSearchBoxFont;
+        private Color cachedSearchResultsTextColor = Color.Empty;
+        private Color cachedSearchResultsThemeColor = Color.Empty;
+        private string cachedSearchResultsColorHex;
 
         private void GetTabFonts(out Font regular, out Font active)
         {
@@ -1459,7 +1463,7 @@ namespace WinPanel
             try { System.Threading.ThreadPool.QueueUserWorkItem(_ => { try { AutoStart.Apply(autoStartEnabled, autoStartMin); } catch { } }); } catch { }
                     try { trayIcon.Visible = settings.TrayIconAlways; } catch { }
                     Loc.Walk(this);
-                    try { if (panelSearchBox != null) panelSearchBox.Font = Settings.MakeFont(panelSearchBox.Font.FontFamily.Name, Math.Max(7, Math.Min(30, settings.SearchBoxFontSize))); } catch { }
+                    try { if (panelSearchBox != null) ApplySearchBoxFont(panelSearchBox, panelSearchRow); } catch { }
                     ApplySearchListFont();
                     try { if (panelSearchStatus != null) panelSearchStatus.Height = this.Font.Height + 8; } catch { }
 
@@ -1926,6 +1930,8 @@ namespace WinPanel
         private void RestoreWindow()
         {
             CancelIdleTrim();
+            IntPtr foreBefore = IntPtr.Zero;
+            try { foreBefore = GetForegroundWindow(); } catch { }
             // The pinned "open tab on show" setting: every show lands on the
             // chosen tab, the switch happens while the window is still hidden.
             ActivateStartupTab();
@@ -2064,6 +2070,10 @@ namespace WinPanel
                 // band for an instant and force the foreground; dropping TOPMOST
                 // right away keeps it above the windows it was raised over without
                 // pinning it permanently.
+                // Raise the taskbar when dismissing/overlapping a borderless
+                // fullscreen window (pressing Win normally triggers Explorer
+                // to bring Shell_TrayWnd above fullscreen apps).
+                RaiseTaskbarIfFullscreen(foreBefore);
                 this.Activate();
                 ForceForeground();
             }
@@ -3365,7 +3375,8 @@ namespace WinPanel
             int left = e.Bounds.Left + 32;
             int pathX = e.Bounds.Right - 8 - r.PathW;
 
-            UiText.DrawHighlighted(g, r.NameDisplay, r.NameHlStart, r.NameHlLen, f, new Point(left, ty), textColor, acc, light);
+            Color rowTextColor = GetSearchResultsTextColor();
+            UiText.DrawHighlighted(g, r.NameDisplay, r.NameHlStart, r.NameHlLen, f, new Point(left, ty), rowTextColor, acc, light);
 
             if (r.HasDesc && r.DescDisplay != null)
                 UiText.DrawHighlighted(g, r.DescDisplay, r.DescHlStart, r.DescHlLen, f, new Point(r.DescX, ty), subColor, acc, light);
@@ -3545,8 +3556,9 @@ namespace WinPanel
             }
 
             int ty = e.Bounds.Top + Math.Max(4, (panelSearchList.ItemHeight - r.TextH) / 2);
+            Color rowTextColor = GetSearchResultsTextColor();
             UiText.DrawHighlighted(g, r.QueryDisplay, r.QueryHlStart, r.QueryHlLen, f,
-                new Point(boundsLeft + 32, ty), textColor, acc, light);
+                new Point(boundsLeft + 32, ty), rowTextColor, acc, light);
             if (r.NameDisplay != null)
                 TextRenderer.DrawText(g, r.NameDisplay, f, new Point(boundsLeft + 32 + r.QueryW, ty), subColor);
         }
@@ -3555,18 +3567,68 @@ namespace WinPanel
         private string searchListFontFamily;
         private int searchListFontSize;
 
+        private Color GetSearchResultsTextColor()
+        {
+            string hex = settings != null ? (settings.SearchResultsFontColor ?? "") : "";
+            if (cachedSearchResultsTextColor.IsEmpty ||
+                cachedSearchResultsThemeColor != textColor ||
+                !string.Equals(cachedSearchResultsColorHex, hex, StringComparison.Ordinal))
+            {
+                cachedSearchResultsColorHex = hex;
+                cachedSearchResultsThemeColor = textColor;
+                cachedSearchResultsTextColor = Settings.ParseColor(hex, textColor);
+            }
+            return cachedSearchResultsTextColor;
+        }
+
+        private void ApplySearchBoxFont(TextBox box, Panel searchRow)
+        {
+            if (box == null || box.IsDisposed) return;
+            int bfs = Math.Max(6, Math.Min(24, settings.SearchBoxFontSize));
+            string fam = !string.IsNullOrWhiteSpace(settings.SearchBoxFontName) ? settings.SearchBoxFontName.Trim() : "Segoe UI";
+            if (cachedSearchBoxFont == null || cachedSearchBoxFontSize != bfs ||
+                !string.Equals(cachedSearchBoxFontFamily, fam, StringComparison.OrdinalIgnoreCase))
+            {
+                Font nf = null;
+                try { nf = Settings.MakeFont(fam, bfs); } catch { nf = null; }
+                bool ok = false;
+                if (nf != null)
+                {
+                    try { TextRenderer.MeasureText("Ag", nf); ok = nf.Height > 0; } catch { ok = false; }
+                }
+                if (!ok)
+                {
+                    if (nf != null) { try { nf.Dispose(); } catch { } }
+                    nf = new Font("Segoe UI", bfs);
+                }
+                Font old = cachedSearchBoxFont;
+                cachedSearchBoxFont = nf;
+                cachedSearchBoxFontSize = bfs;
+                cachedSearchBoxFontFamily = fam;
+                box.Font = nf;
+                if (old != null && !ReferenceEquals(old, nf)) { try { old.Dispose(); } catch { } }
+            }
+            else if (!ReferenceEquals(box.Font, cachedSearchBoxFont))
+            {
+                box.Font = cachedSearchBoxFont;
+            }
+            box.ForeColor = Settings.ParseColor(settings.SearchBoxFontColor, textColor);
+            if (searchRow != null)
+            {
+                searchRow.Height = Math.Max(31, bfs + 22);
+                box.Width = bfs > 13 ? 380 : 280;
+            }
+        }
+
         private void ApplySearchListFont()
         {
             try
             {
-                string fam = "Segoe UI";
-                try
-                {
-                    if (panelSearchList.Font != null)
-                        fam = panelSearchList.Font.FontFamily.Name;
-                }
-                catch { fam = "Segoe UI"; }
-                int targetSize = Math.Max(7, Math.Min(24, settings.SearchResultsFontSize));
+                cachedSearchResultsTextColor = Color.Empty;
+                string fam = !string.IsNullOrWhiteSpace(settings.SearchResultsFontName)
+                    ? settings.SearchResultsFontName.Trim()
+                    : "Segoe UI";
+                int targetSize = Math.Max(6, Math.Min(24, settings.SearchResultsFontSize));
                 if (searchListFont != null && ReferenceEquals(panelSearchList.Font, searchListFont) &&
                     searchListFontSize == targetSize &&
                     string.Equals(searchListFontFamily, fam, StringComparison.OrdinalIgnoreCase))
@@ -3592,13 +3654,15 @@ namespace WinPanel
                 if (!valid)
                 {
                     if (nf != null) { try { nf.Dispose(); } catch { } }
-                    nf = new Font("Segoe UI", Math.Max(7f, Math.Min(24f, (float)targetSize)));
+                    nf = new Font("Segoe UI", Math.Max(6f, Math.Min(24f, (float)targetSize)));
                     fam = "Segoe UI";
                 }
 
                 Font old = searchListFont;
                 searchListFont = nf;
-                searchListFontFamily = fam;
+                searchListFontFamily = !string.IsNullOrWhiteSpace(settings.SearchResultsFontName)
+                    ? settings.SearchResultsFontName.Trim()
+                    : "Segoe UI";
                 searchListFontSize = targetSize;
                 panelSearchList.Font = nf;
                 if (old != null && !ReferenceEquals(old, nf)) { try { old.Dispose(); } catch { } }
@@ -3830,7 +3894,98 @@ namespace WinPanel
 
         [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetWindowPos")]
         private static extern bool SetWindowPosNative(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
-        private const uint SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_NOOWNERZORDER = 0x200;
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        private const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40, SWP_NOOWNERZORDER = 0x200;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct APPBARDATA
+        {
+            public uint cbSize;
+            public IntPtr hWnd;
+            public uint uCallbackMessage;
+            public uint uEdge;
+            public Win32Rect rc;
+            public IntPtr lParam;
+        }
+
+        [System.Runtime.InteropServices.DllImport("shell32.dll")]
+        private static extern IntPtr SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
+        private const uint ABM_GETSTATE = 0x4;
+        private const int ABS_AUTOHIDE = 0x1;
+
+        private static bool IsTaskbarAutoHide()
+        {
+            try
+            {
+                APPBARDATA abd = new APPBARDATA();
+                abd.cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(APPBARDATA));
+                return ((int)SHAppBarMessage(ABM_GETSTATE, ref abd) & ABS_AUTOHIDE) != 0;
+            }
+            catch { return false; }
+        }
+
+        internal static bool IsWindowCoveringMonitor(int wl, int wt, int wr, int wb, int ml, int mt, int mr, int mb)
+        {
+            if (wr <= wl || wb <= wt || mr <= ml || mb <= mt) return false;
+            return wl <= ml && wt <= mt && wr >= mr && wb >= mb;
+        }
+
+        private void RaiseTaskbarIfFullscreen(IntPtr foreHwnd)
+        {
+            try
+            {
+                if (foreHwnd == IntPtr.Zero || foreHwnd == this.Handle || !IsWindow(foreHwnd)) return;
+                if (IsIconic(foreHwnd)) return;
+                if (IsTaskbarAutoHide()) return;
+                var cls = new System.Text.StringBuilder(64);
+                if (GetClassName(foreHwnd, cls, cls.Capacity) > 0)
+                {
+                    string cn = cls.ToString();
+                    if (string.Equals(cn, "Progman", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(cn, "WorkerW", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(cn, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(cn, "Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase))
+                        return;
+                }
+                Win32Rect wr;
+                if (!GetWindowRectNative(foreHwnd, out wr)) return;
+                var foreScreen = Screen.FromHandle(foreHwnd);
+                var monBounds = foreScreen.Bounds;
+                if (!IsWindowCoveringMonitor(wr.L, wr.T, wr.R, wr.B, monBounds.Left, monBounds.Top, monBounds.Right, monBounds.Bottom))
+                    return;
+                EnsureStartButtonCache();
+                IntPtr targetTray = IntPtr.Zero;
+                if (cachedPrimaryTray != IntPtr.Zero && IsWindow(cachedPrimaryTray) &&
+                    Screen.FromHandle(cachedPrimaryTray).DeviceName == foreScreen.DeviceName)
+                {
+                    targetTray = cachedPrimaryTray;
+                }
+                else
+                {
+                    for (int i = 0; i < cachedSecondaryTrays.Count; i++)
+                    {
+                        IntPtr sec = cachedSecondaryTrays[i].Key;
+                        if (sec != IntPtr.Zero && IsWindow(sec) &&
+                            Screen.FromHandle(sec).DeviceName == foreScreen.DeviceName)
+                        {
+                            targetTray = sec;
+                            break;
+                        }
+                    }
+                }
+                if (targetTray == IntPtr.Zero) return;
+                uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                if (!IsWindowVisible(targetTray)) flags |= SWP_SHOWWINDOW;
+                SetWindowPosNative(targetTray, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            }
+            catch (Exception ex) { AppLog.Write("RaiseTaskbarIfFullscreen", ex); }
+        }
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool IsIconic(IntPtr hWnd);
@@ -6318,101 +6473,294 @@ namespace WinPanel
             return null;
         }
 
+        internal struct LnkDetails
+        {
+            public string Target;
+            public string Arguments;
+        }
+
+        internal class LnkChainStep
+        {
+            public string Name;
+            public string Path;
+            public string Arguments;
+            public string Category; // "ico", "lnk", "target"
+        }
+
+        private static int ReadInt32LE(byte[] b, int off)
+        {
+            return b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24);
+        }
+
+        private static string ReadLnkCountedString(byte[] b, ref int off, bool isUnicode)
+        {
+            if (off + 2 > b.Length) return null;
+            int charCount = b[off] | (b[off + 1] << 8);
+            off += 2;
+            int byteCount = isUnicode ? charCount * 2 : charCount;
+            if (charCount == 0) return "";
+            if (byteCount < 0 || off + byteCount > b.Length) { off = b.Length; return null; }
+            string val = isUnicode
+                ? System.Text.Encoding.Unicode.GetString(b, off, byteCount)
+                : System.Text.Encoding.Default.GetString(b, off, byteCount);
+            off += byteCount;
+            return val;
+        }
+
+        internal static LnkDetails ParseLnkDetailsFromBytes(byte[] b)
+        {
+            var res = new LnkDetails();
+            if (b == null || b.Length < 0x4C) return res;
+            if (b[0] != 0x4C || b[1] != 0 || b[2] != 0 || b[3] != 0) return res;
+            int flags = ReadInt32LE(b, 0x14);
+            bool isUnicode = (flags & 0x80) != 0;
+            int off = 0x4C;
+            if ((flags & 0x01) != 0) // HasLinkTargetIDList: uint16 byte length
+            {
+                if (off + 2 > b.Length) return res;
+                int idListSize = b[off] | (b[off + 1] << 8);
+                off += 2 + idListSize;
+                if (off > b.Length) return res;
+            }
+            if ((flags & 0x02) != 0) // HasLinkInfo
+            {
+                if (off + 0x1C > b.Length) return res;
+                int linkInfoSize = ReadInt32LE(b, off);
+                int linkInfoHeaderSize = ReadInt32LE(b, off + 0x04);
+                int linkInfoFlags = ReadInt32LE(b, off + 0x08);
+                int linkInfoEnd = (linkInfoSize >= 0x1C && linkInfoSize <= b.Length - off) ? off + linkInfoSize : b.Length;
+                string target = null;
+                if ((linkInfoFlags & 0x01) != 0) // VolumeIDAndLocalBasePath
+                {
+                    int minHdrOff = Math.Max(0x1C, linkInfoHeaderSize);
+                    if (linkInfoHeaderSize >= 0x24 && linkInfoEnd - off >= 0x24)
+                    {
+                        int localBaseUniOff = ReadInt32LE(b, off + 0x1C);
+                        int pu = off + localBaseUniOff;
+                        if (localBaseUniOff >= linkInfoHeaderSize && pu > off && pu < linkInfoEnd - 1)
+                        {
+                            int endu = pu;
+                            while (endu + 1 < linkInfoEnd && !(b[endu] == 0 && b[endu + 1] == 0)) endu += 2;
+                            string uniPath = System.Text.Encoding.Unicode.GetString(b, pu, endu - pu);
+                            if (!string.IsNullOrEmpty(uniPath))
+                            {
+                                if (uniPath.EndsWith("\\", StringComparison.Ordinal))
+                                {
+                                    string suffix = "";
+                                    int commonUniOff = ReadInt32LE(b, off + 0x20);
+                                    int qu = off + commonUniOff;
+                                    if (commonUniOff >= linkInfoHeaderSize && qu > off && qu < linkInfoEnd - 1)
+                                    {
+                                        int endu2 = qu;
+                                        while (endu2 + 1 < linkInfoEnd && !(b[endu2] == 0 && b[endu2 + 1] == 0)) endu2 += 2;
+                                        suffix = System.Text.Encoding.Unicode.GetString(b, qu, endu2 - qu);
+                                    }
+                                    if (string.IsNullOrEmpty(suffix))
+                                    {
+                                        int commonAnsiOff = ReadInt32LE(b, off + 0x18);
+                                        int qa = off + commonAnsiOff;
+                                        if (commonAnsiOff >= minHdrOff && qa > off && qa < linkInfoEnd)
+                                        {
+                                            int enda = qa;
+                                            while (enda < linkInfoEnd && b[enda] != 0) enda++;
+                                            suffix = System.Text.Encoding.Default.GetString(b, qa, enda - qa);
+                                        }
+                                    }
+                                    uniPath += suffix;
+                                }
+                                target = uniPath;
+                            }
+                        }
+                    }
+                    if (string.IsNullOrEmpty(target))
+                    {
+                        int localBasePathOffset = ReadInt32LE(b, off + 0x10);
+                        int p = off + localBasePathOffset;
+                        if (localBasePathOffset >= minHdrOff && p > off && p < linkInfoEnd)
+                        {
+                            int end = p;
+                            while (end < linkInfoEnd && b[end] != 0) end++;
+                            string basePath = System.Text.Encoding.Default.GetString(b, p, end - p);
+                            if (!string.IsNullOrEmpty(basePath))
+                            {
+                                if (basePath.EndsWith("\\", StringComparison.Ordinal))
+                                {
+                                    int commonOffset = ReadInt32LE(b, off + 0x18);
+                                    int q = off + commonOffset;
+                                    if (commonOffset >= minHdrOff && q > off && q < linkInfoEnd)
+                                    {
+                                        int end2 = q;
+                                        while (end2 < linkInfoEnd && b[end2] != 0) end2++;
+                                        basePath += System.Text.Encoding.Default.GetString(b, q, end2 - q);
+                                    }
+                                }
+                                target = basePath;
+                            }
+                        }
+                    }
+                }
+                res.Target = target;
+                off = linkInfoEnd;
+            }
+            // StringData section in strict MS-SHLLINK flag order
+            if ((flags & 0x04) != 0) ReadLnkCountedString(b, ref off, isUnicode); // NAME_STRING
+            if ((flags & 0x08) != 0) ReadLnkCountedString(b, ref off, isUnicode); // RELATIVE_PATH
+            if ((flags & 0x10) != 0) ReadLnkCountedString(b, ref off, isUnicode); // WORKING_DIR
+            if ((flags & 0x20) != 0) res.Arguments = ReadLnkCountedString(b, ref off, isUnicode); // COMMAND_LINE_ARGUMENTS
+            return res;
+        }
+
+        internal static LnkDetails ParseLnkDetails(string lnkPath)
+        {
+            var res = new LnkDetails();
+            if (string.IsNullOrEmpty(lnkPath) || !File.Exists(lnkPath)) return res;
+            try
+            {
+                res = ParseLnkDetailsFromBytes(File.ReadAllBytes(lnkPath));
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+            catch (Exception ex) { AppLog.Write("ParseLnkDetails: " + ex.Message); }
+            return res;
+        }
+
+        internal static string ShortenChainArgs(string args, int maxLen)
+        {
+            if (string.IsNullOrEmpty(args)) return "";
+            var sb = new System.Text.StringBuilder(args.Length);
+            bool prevSpace = true;
+            for (int i = 0; i < args.Length; i++)
+            {
+                char ch = args[i];
+                if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')
+                {
+                    if (!prevSpace) { sb.Append(' '); prevSpace = true; }
+                }
+                else
+                {
+                    sb.Append(ch);
+                    prevSpace = false;
+                }
+            }
+            string s = sb.ToString().Trim();
+            if (maxLen > 1 && s.Length > maxLen)
+                return s.Substring(0, maxLen - 1) + "…";
+            return s;
+        }
+
+        [ThreadStatic]
+        private static object lnkWshShell;
+
+        private static string TryReadLnkDirectTargetCom(string lnkPath, out string args)
+        {
+            args = null;
+            object sc = null;
+            try
+            {
+                object sh = lnkWshShell;
+                if (sh == null)
+                {
+                    Type t = Type.GetTypeFromProgID("WScript.Shell");
+                    if (t == null) return null;
+                    sh = Activator.CreateInstance(t);
+                    lnkWshShell = sh;
+                }
+                sc = sh.GetType().InvokeMember("CreateShortcut",
+                    System.Reflection.BindingFlags.InvokeMethod, null, sh, new object[] { lnkPath });
+                if (sc == null) return null;
+                object tp = sc.GetType().InvokeMember("TargetPath",
+                    System.Reflection.BindingFlags.GetProperty, null, sc, null);
+                object ap = sc.GetType().InvokeMember("Arguments",
+                    System.Reflection.BindingFlags.GetProperty, null, sc, null);
+                args = ap as string;
+                return tp as string;
+            }
+            catch { return null; }
+            finally
+            {
+                if (sc != null)
+                {
+                    try { System.Runtime.InteropServices.Marshal.ReleaseComObject(sc); } catch { }
+                }
+            }
+        }
+
+        internal static List<LnkChainStep> BuildLnkChainSteps(string path)
+        {
+            string icoDir = Path.Combine(Application.StartupPath, "ico");
+            return BuildLnkChainSteps(path, icoDir);
+        }
+
+        internal static List<LnkChainStep> BuildLnkChainSteps(string path, string icoDir)
+        {
+            var steps = new List<LnkChainStep>();
+            if (string.IsNullOrEmpty(path)) return steps;
+            string icoPrefix = string.IsNullOrEmpty(icoDir) ? "" : icoDir.TrimEnd('\\') + "\\";
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string cur = path;
+            string lastArgs = "";
+            for (int hop = 0; hop < 16; hop++)
+            {
+                if (string.IsNullOrEmpty(cur) || !seen.Add(cur)) break;
+                bool isLnk = cur.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase);
+                bool inIco = icoPrefix.Length > 0 && cur.StartsWith(icoPrefix, StringComparison.OrdinalIgnoreCase);
+                string name = cur;
+                try
+                {
+                    string fn = Path.GetFileName(cur);
+                    if (!string.IsNullOrEmpty(fn)) name = fn;
+                }
+                catch { }
+                string args = "";
+                string next = null;
+                if (isLnk)
+                {
+                    bool canRead = inIco || !IconExtractor.IsNetworkPath(cur);
+                    if (canRead && File.Exists(cur))
+                    {
+                        LnkDetails det = ParseLnkDetails(cur);
+                        next = det.Target;
+                        args = det.Arguments ?? "";
+                        if (string.IsNullOrEmpty(next))
+                        {
+                            string comArgs;
+                            string comTarget = TryReadLnkDirectTargetCom(cur, out comArgs);
+                            if (!string.IsNullOrEmpty(comTarget)) next = comTarget;
+                            if (string.IsNullOrEmpty(args) && !string.IsNullOrEmpty(comArgs)) args = comArgs;
+                        }
+                    }
+                    if (!string.IsNullOrEmpty(args)) lastArgs = args;
+                    steps.Add(new LnkChainStep
+                    {
+                        Name = name,
+                        Path = cur,
+                        Arguments = args,
+                        Category = inIco ? "ico" : "lnk"
+                    });
+                    if (string.IsNullOrEmpty(next)) break;
+                    cur = next;
+                }
+                else
+                {
+                    steps.Add(new LnkChainStep
+                    {
+                        Name = name,
+                        Path = cur,
+                        Arguments = lastArgs,
+                        Category = inIco ? "ico" : "target"
+                    });
+                    break;
+                }
+            }
+            return steps;
+        }
+
         // COM-free .lnk target parse: reads LocalBasePath straight out of the
         // Shell Link binary (MS-SHLLINK). Returns null for shortcuts that
         // carry no local target (UWP-style empty targets, network-only).
         internal static string ParseLnkLocalBasePath(string lnkPath)
         {
-            if (string.IsNullOrEmpty(lnkPath) || !File.Exists(lnkPath)) return null;
-            try
-            {
-                byte[] b = File.ReadAllBytes(lnkPath);
-                if (b.Length < 0x4C) return null;
-                if (b[0] != 0x4C || b[1] != 0 || b[2] != 0 || b[3] != 0) return null; // shell link signature
-                int flags = b[0x14] | (b[0x15] << 8) | (b[0x16] << 16) | (b[0x17] << 24);
-                int off = 0x4C;
-                if ((flags & 0x01) != 0) // HasLinkTargetIDList: skip the item-id list
-                {
-                    while (off + 2 <= b.Length)
-                    {
-                        int sz = b[off] | (b[off + 1] << 8);
-                        off += 2 + sz;
-                        if (sz == 0) break;
-                    }
-                }
-                if ((flags & 0x02) == 0) return null; // no LinkInfo: target lives in the ID list only
-                if (off + 0x1C > b.Length) return null;
-                int linkInfoSize = b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24);
-                int linkInfoHeaderSize = b[off + 0x04] | (b[off + 0x05] << 8) | (b[off + 0x06] << 16) | (b[off + 0x07] << 24);
-                int linkInfoEnd = (linkInfoSize > 0x1C && linkInfoSize <= b.Length - off) ? off + linkInfoSize : b.Length;
-                if (linkInfoHeaderSize >= 0x24 && linkInfoEnd - off >= 0x24)
-                {
-                    int localBaseUniOff = b[off + 0x1C] | (b[off + 0x1D] << 8) | (b[off + 0x1E] << 16) | (b[off + 0x1F] << 24);
-                    int pu = off + localBaseUniOff;
-                    if (localBaseUniOff >= 0x24 && pu > off && pu < linkInfoEnd - 1)
-                    {
-                        int endu = pu;
-                        while (endu + 1 < linkInfoEnd && !(b[endu] == 0 && b[endu + 1] == 0)) endu += 2;
-                        string uniPath = System.Text.Encoding.Unicode.GetString(b, pu, endu - pu);
-                        if (!string.IsNullOrEmpty(uniPath))
-                        {
-                            if (uniPath.EndsWith("\\", StringComparison.Ordinal))
-                            {
-                                string suffix = "";
-                                int commonUniOff = b[off + 0x20] | (b[off + 0x21] << 8) | (b[off + 0x22] << 16) | (b[off + 0x23] << 24);
-                                int qu = off + commonUniOff;
-                                if (commonUniOff >= 0x24 && qu > off && qu < linkInfoEnd - 1)
-                                {
-                                    int endu2 = qu;
-                                    while (endu2 + 1 < linkInfoEnd && !(b[endu2] == 0 && b[endu2 + 1] == 0)) endu2 += 2;
-                                    suffix = System.Text.Encoding.Unicode.GetString(b, qu, endu2 - qu);
-                                }
-                                if (string.IsNullOrEmpty(suffix))
-                                {
-                                    int commonAnsiOff = b[off + 0x18] | (b[off + 0x19] << 8) | (b[off + 0x1A] << 16) | (b[off + 0x1B] << 24);
-                                    int qa = off + commonAnsiOff;
-                                    if (qa > off && qa < linkInfoEnd)
-                                    {
-                                        int enda = qa;
-                                        while (enda < linkInfoEnd && b[enda] != 0) enda++;
-                                        suffix = System.Text.Encoding.Default.GetString(b, qa, enda - qa);
-                                    }
-                                }
-                                uniPath += suffix;
-                            }
-                            return uniPath;
-                        }
-                    }
-                }
-                int localBasePathOffset = b[off + 0x10] | (b[off + 0x11] << 8) | (b[off + 0x12] << 16) | (b[off + 0x13] << 24);
-                int p = off + localBasePathOffset;
-                if (p <= off || p >= b.Length) return null;
-                int end = p;
-                while (end < b.Length && b[end] != 0) end++;
-                string basePath = System.Text.Encoding.Default.GetString(b, p, end - p);
-                if (string.IsNullOrEmpty(basePath))
-                    return null;
-                if (basePath.EndsWith("\\", StringComparison.Ordinal))
-                {
-                    // drive roots keep the rest in CommonPathSuffix ("C:\" + "Windows")
-                    int commonOffset = b[off + 0x18] | (b[off + 0x19] << 8) | (b[off + 0x1A] << 16) | (b[off + 0x1B] << 24);
-                    int q = off + commonOffset;
-                    if (q > off && q < b.Length)
-                    {
-                        int end2 = q;
-                        while (end2 < b.Length && b[end2] != 0) end2++;
-                        basePath += System.Text.Encoding.Default.GetString(b, q, end2 - q);
-                    }
-                }
-                return basePath;
-            }
-            catch (FileNotFoundException) { return null; }
-            catch (DirectoryNotFoundException) { return null; }
-            catch (Exception ex)
-            {
-                AppLog.Write("ParseLnkLocalBasePath: " + ex.Message);
-                return null;
-            }
+            return ParseLnkDetails(lnkPath).Target;
         }
 
         // Scans raw .lnk bytes for a UTF-16 absolute path ("X:\..." or
@@ -7958,20 +8306,7 @@ namespace WinPanel
             var sBox = new TextBox { Left = 8, Top = 5, Width = 280, BorderStyle = BorderStyle.FixedSingle, BackColor = panelColor, ForeColor = textColor };
             try
             {
-                int bfs = Math.Max(7, Math.Min(30, settings.SearchBoxFontSize));
-                if (bfs != 9)
-                {
-                    if (cachedSearchBoxFont == null || cachedSearchBoxFontSize != bfs)
-                    {
-                        if (cachedSearchBoxFont != null) { try { cachedSearchBoxFont.Dispose(); } catch { } }
-                        cachedSearchBoxFont = new Font(sBox.Font.FontFamily, bfs);
-                        cachedSearchBoxFontSize = bfs;
-                    }
-                    sBox.Font = cachedSearchBoxFont;
-                }
-                // The row always matches the font-dependent box height.
-                searchRow.Height = Math.Max(31, bfs + 22);
-                if (bfs > 13) sBox.Width = 380;
+                ApplySearchBoxFont(sBox, searchRow);
             }
             catch { }
             sBox.TextChanged += (s, e) =>
@@ -8508,6 +8843,7 @@ namespace WinPanel
                                 layoutPanel.Invalidate();
                             },
                             DeleteAction = () => DeleteTileGroup(layoutPanel, tabData, grp),
+                            FillMoveToTab = menuItem => FillMoveGroupToTabMenu(menuItem, tabData, grp),
                             InEditMode = () => editState == 2
                         };
                         surface.Build();
@@ -9605,9 +9941,16 @@ namespace WinPanel
                                 fMenu.MenuItems.Add(Loc.S("Description...", "Описание..."), (s2, e2) => EditItemDescription(item));
                                 fMenu.MenuItems.Add(Loc.S("Aura color...", "Цвет ауры..."), (s2, e2) => EditItemAura(item, tile));
                                 fMenu.MenuItems.Add(Loc.S("Change Icon"), (s2, e2) => ChangeItemIcon(item, tile));
+                                if (!string.IsNullOrEmpty(item.Path))
+                                    fMenu.MenuItems.Add(Loc.S("Shortcut chain...", "Стек цепочки ярлыка..."), (s2, e2) => ShowShortcutChain(item.Path));
                                 fMenu.MenuItems.Add(Loc.S("Remove"), (s2, e2) => RemoveItem(panel, tile, item, tabData));
                                 var fMoveMenu = fMenu.MenuItems.Add(Loc.S("Move to tab", "Переместить на вкладку"));
                                 FillMoveToTabMenu(fMoveMenu, panel, tabData, new List<ShortcutItem> { item });
+                            }
+                            else if (!string.IsNullOrEmpty(item.Path))
+                            {
+                                if (fMenu.MenuItems.Count > 0) fMenu.MenuItems.Add("-");
+                                fMenu.MenuItems.Add(Loc.S("Shortcut chain...", "Стек цепочки ярлыка..."), (s2, e2) => ShowShortcutChain(item.Path));
                             }
                             ShowAndDisposeMenu(fMenu, tile, e.Location);
                         }
@@ -9621,6 +9964,7 @@ namespace WinPanel
                                 () => MoveItemOutOfFolder(panel, tabData, item),
                                 () => OpenContainingFolder(item),
                                 (!string.IsNullOrEmpty(item.Path) && item.Path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) ? new Action(() => OpenShortcutLocation(item.Path)) : null,
+                                !string.IsNullOrEmpty(item.Path) ? new Action(() => ShowShortcutChain(item.Path)) : null,
                                 (!string.IsNullOrEmpty(item.Path) && Directory.Exists(item.Path)) ? new Action(delegate() { OpenMiniExplorer(item); }) : null,
                                 () => ChangeIconSize(item, tile, panel, tabData, 1),
                                 () => ChangeIconSize(item, tile, panel, tabData, 2),
@@ -9939,38 +10283,99 @@ namespace WinPanel
             RevealInExplorer(ResolveLnkChain(path));
         }
 
-        // The path "open containing folder" should reveal. Every .lnk added to
-        // the panel is kept as the panel's own copy in <exe>\ico, so revealing
-        // the tile path itself always landed in that folder instead of where
-        // the file the user means lives; the target saved inside the shortcut
-        // is the real answer. Everything else (plain files, folders, a shortcut
-        // with no local target - packaged apps resolve to an empty target)
-        // keeps its own path, so a dead shortcut still reveals its own place.
+        internal static void ShowShortcutChain(string path)
+        {
+            ShowShortcutChain(path, null);
+        }
+
+        internal static void ShowShortcutChain(string path, IWin32Window explicitOwner)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            try
+            {
+                IWin32Window owner = explicitOwner;
+                if (owner == null)
+                {
+                    foreach (Form f in Application.OpenForms)
+                    {
+                        if (f is MainForm && !f.IsDisposed) { owner = f; break; }
+                    }
+                }
+                using (var dlg = new ShortcutChainDialog(path))
+                {
+                    if (owner != null) dlg.ShowDialog(owner);
+                    else dlg.ShowDialog();
+                }
+            }
+            catch (Exception ex) { AppLog.Write("ShowShortcutChain", ex); }
+        }
+
+        // The path "open containing folder" should reveal.
+        // mode 0 = tile file itself (inside ico\ if copied there).
+        // mode 1 = skip ico\ copies and reveal the next shortcut/file (default).
+        // mode 2 = resolve all .lnk hops to the final target file.
         internal static string ResolveRevealPath(string path)
+        {
+            int mode = CurrentSettings != null ? CurrentSettings.OpenContainingFolderMode : 1;
+            return ResolveRevealPath(path, mode);
+        }
+
+        internal static string ResolveRevealPath(string path, int mode)
+        {
+            string icoDir = Path.Combine(Application.StartupPath, "ico");
+            return ResolveRevealPath(path, mode, icoDir);
+        }
+
+        internal static string ResolveRevealPath(string path, int mode, string icoDir)
         {
             if (string.IsNullOrEmpty(path)) return path;
             try
             {
+                if (mode <= 0) return path;
                 if (!path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return path;
-                string target = PanelSearch.ResolveTarget(path);
-                if (string.IsNullOrEmpty(target)) return path;
-                // A network target is taken on trust: a stat on a dead share
-                // stalls the click for the SMB timeout, and Explorer itself
-                // reports the missing target well enough.
-                if (IconExtractor.IsNetworkPath(target)) return target;
+
+                string candidate;
+                if (mode == 1)
+                {
+                    string icoPrefix = string.IsNullOrEmpty(icoDir) ? "" : icoDir.TrimEnd('\\') + "\\";
+                    string cur = path;
+                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    for (int hop = 0; hop < 8; hop++)
+                    {
+                        if (string.IsNullOrEmpty(cur) || !seen.Add(cur)) break;
+                        bool inIco = icoPrefix.Length > 0 && cur.StartsWith(icoPrefix, StringComparison.OrdinalIgnoreCase);
+                        if (!inIco || !cur.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) break;
+                        if (!File.Exists(cur)) break;
+                        string next = ParseLnkLocalBasePath(cur);
+                        if (string.IsNullOrEmpty(next))
+                        {
+                            string unusedArgs;
+                            next = TryReadLnkDirectTargetCom(cur, out unusedArgs);
+                        }
+                        if (string.IsNullOrEmpty(next)) break;
+                        cur = next;
+                    }
+                    candidate = cur;
+                    if (string.Equals(candidate, path, StringComparison.OrdinalIgnoreCase))
+                        return path;
+                }
+                else
+                {
+                    candidate = PanelSearch.ResolveTarget(path);
+                }
+
+                if (string.IsNullOrEmpty(candidate)) return path;
+                if (IconExtractor.IsNetworkPath(candidate)) return candidate;
                 bool alive = false;
-                try { alive = File.Exists(target) || Directory.Exists(target); }
+                try { alive = File.Exists(candidate) || Directory.Exists(candidate); }
                 catch (Exception ex) { AppLog.Write("ResolveRevealPath: exists", ex); }
-                if (alive) return target;
-                // The file is gone but the folder it lived in is still there:
-                // Explorer opens that folder (a /select on a missing entry just
-                // shows the parent).
+                if (alive) return candidate;
                 string dir = null;
-                try { dir = Path.GetDirectoryName(target); } catch { }
+                try { dir = Path.GetDirectoryName(candidate); } catch { }
                 bool dirAlive = false;
                 try { dirAlive = !string.IsNullOrEmpty(dir) && Directory.Exists(dir); }
                 catch (Exception ex) { AppLog.Write("ResolveRevealPath: dir", ex); }
-                if (dirAlive) return target;
+                if (dirAlive) return candidate;
                 return path;
             }
             catch (Exception ex)
@@ -10617,6 +11022,129 @@ namespace WinPanel
             catch (Exception ex) { AppLog.Write("MoveItemsToTab", ex); }
         }
 
+        internal static Point ComputeMovedGroupOrigin(TileGroup grp, List<TileGroup> targetGroups, int cols)
+        {
+            return ComputeMovedGroupOrigin(grp, targetGroups, null, cols, int.MaxValue);
+        }
+
+        internal static Point ComputeMovedGroupOrigin(TileGroup grp, List<TileGroup> targetGroups, List<ShortcutItem> targetItems, int cols, int maxRows)
+        {
+            int c = Math.Max(1, cols);
+            int w = Math.Max(1, Math.Min(grp.W, c));
+            int h = Math.Max(1, grp.H);
+            int x = Math.Max(0, Math.Min(grp.X, c - w));
+            int y = Math.Max(1, grp.Y);
+            bool overlaps = false;
+            int maxBottom = 1;
+            if (targetGroups != null)
+            {
+                foreach (var og in targetGroups)
+                {
+                    if (og == null) continue;
+                    int bottom = og.Y + Math.Max(1, og.H);
+                    if (bottom > maxBottom) maxBottom = bottom;
+                    if (x < og.X + Math.Max(1, og.W) && x + w > og.X &&
+                        y < og.Y + Math.Max(1, og.H) && y + h > og.Y)
+                        overlaps = true;
+                }
+            }
+            if (targetItems != null)
+            {
+                foreach (var it in targetItems)
+                {
+                    if (it == null || it.GridX < 0 || it.GridY < 0) continue;
+                    int sz = it.Size > 0 && it.Size <= 6 ? it.Size : 1;
+                    int bottom = it.GridY + sz;
+                    if (bottom > maxBottom) maxBottom = bottom;
+                    if (x < it.GridX + sz && x + w > it.GridX &&
+                        y < it.GridY + sz && y + h > it.GridY)
+                        overlaps = true;
+                }
+            }
+            if (overlaps) y = maxBottom;
+            if (maxRows < int.MaxValue && maxRows >= h && y + h > maxRows)
+                y = Math.Max(1, maxRows - h);
+            return new Point(x, y);
+        }
+
+        internal void MoveGroupToTab(TabData fromTab, TabData toTab, TileGroup grp)
+        {
+            try
+            {
+                if (grp == null || fromTab == null || toTab == null || ReferenceEquals(fromTab, toTab)) return;
+                if (!toTab.IsGridLayout) return;
+                var fromGroups = fromTab.EnsureGroups();
+                if (!fromGroups.Contains(grp)) return;
+
+                int cols = Math.Max(1, settings.GridColumns);
+                int rows = TotalGridRows;
+                int oldX = grp.X, oldY = grp.Y;
+                int oldW = Math.Max(1, grp.W), oldH = Math.Max(1, grp.H);
+
+                var members = new List<ShortcutItem>();
+                if (fromTab.Items != null)
+                {
+                    for (int i = fromTab.Items.Count - 1; i >= 0; i--)
+                    {
+                        var it = fromTab.Items[i];
+                        if (it != null && it.GridX >= oldX && it.GridX < oldX + oldW &&
+                            it.GridY >= oldY && it.GridY < oldY + oldH)
+                        {
+                            members.Add(it);
+                            fromTab.Items.RemoveAt(i);
+                        }
+                    }
+                }
+                members.Reverse();
+                fromGroups.Remove(grp);
+
+                var targetGroups = toTab.EnsureGroups();
+                if (toTab.Items == null) toTab.Items = new List<ShortcutItem>();
+                grp.W = Math.Max(1, Math.Min(oldW, cols));
+                if (grp.FixedW > cols) grp.FixedW = cols;
+                Point newOrigin = ComputeMovedGroupOrigin(grp, targetGroups, toTab.Items, cols, rows);
+                int dx = newOrigin.X - oldX;
+                int dy = newOrigin.Y - oldY;
+                grp.X = newOrigin.X;
+                grp.Y = newOrigin.Y;
+                targetGroups.Add(grp);
+
+                foreach (var it in members)
+                {
+                    int sz = ClampItemSize(it.Size);
+                    int prefX = Math.Max(0, Math.Min(cols - sz, it.GridX + dx));
+                    int prefY = Math.Max(0, Math.Min(Math.Max(0, rows - sz), it.GridY + dy));
+                    PlaceInGrid(toTab.Items, it, prefX, prefY, cols, rows);
+                    toTab.Items.Add(it);
+                }
+
+                System.Threading.Interlocked.Increment(ref GroupLayoutVersion);
+                multiSelection.Clear();
+                records.Save(recordsPath);
+                LoadTabs();
+            }
+            catch (Exception ex) { AppLog.Write("MoveGroupToTab", ex); }
+        }
+
+        private void FillMoveGroupToTabMenu(MenuItem parent, TabData fromTab, TileGroup grp)
+        {
+            try
+            {
+                foreach (var t in records.Tabs)
+                {
+                    if (ReferenceEquals(t, fromTab) || !t.IsGridLayout) continue;
+                    var target = t;
+                    parent.MenuItems.Add(t.Name, (s2, e2) => MoveGroupToTab(fromTab, target, grp));
+                }
+                if (parent.MenuItems.Count == 0)
+                {
+                    var none = parent.MenuItems.Add(Loc.S("(no other grid tabs)", "(нет других вкладок с сеткой)"));
+                    none.Enabled = false;
+                }
+            }
+            catch { }
+        }
+
         // Fills a WinForms submenu with the other tabs (for "Move to tab").
         private void FillMoveToTabMenu(MenuItem parent, Panel panel, TabData tabData, List<ShortcutItem> items)
         {
@@ -10795,28 +11323,25 @@ namespace WinPanel
                 // Grouping only needs the folder: the full resolution, with all
                 // its existence fallbacks, runs on the click from the original
                 // tile path - exactly the way the single-tile menu does it.
-                var perFolder = new Dictionary<string, ShortcutItem>(StringComparer.OrdinalIgnoreCase);
+                var perFolder = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var it in multiSelection)
                 {
                     string p = it == null ? null : it.Path;
                     string dir = null;
                     try
                     {
-                        if (!string.IsNullOrEmpty(p) && p.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
-                        {
-                            string t = PanelSearch.ResolveTarget(p);
-                            if (!string.IsNullOrEmpty(t)) p = t;
-                        }
+                        if (!string.IsNullOrEmpty(p))
+                            p = ResolveRevealPath(p);
                         dir = string.IsNullOrEmpty(p) ? null : Path.GetDirectoryName(p);
                     }
                     catch { }
                     if (string.IsNullOrEmpty(dir)) continue;
-                    if (!perFolder.ContainsKey(dir)) perFolder[dir] = it;
+                    if (!perFolder.ContainsKey(dir)) perFolder[dir] = p;
                 }
                 if (perFolder.Count > 0)
                     m.MenuItems.Add(Loc.S("Open containing folder", "Открыть содержащую папку"), (s2, e2) =>
                     {
-                        foreach (var it in perFolder.Values) OpenContainingFolder(it);
+                        foreach (var resolved in perFolder.Values) RevealInExplorer(resolved);
                     });
                 m.MenuItems.Add(Loc.S("Clear selection", "Снять выделение"), (s2, e2) => ClearMultiSelection());
                 ShowAndDisposeMenu(m, tile, location);
@@ -11057,12 +11582,20 @@ namespace WinPanel
         // Sizes the popup so that every row shows all its tiles: the last column is no
         // longer cut off (4 items = 4 tiles in a row). Scrolling appears only when the
         // folder has more rows than fit on the screen.
+        internal static int ComputePopupColumns(int configuredCols, int itemCount)
+        {
+            int maxCols = configuredCols;
+            if (maxCols < 1) maxCols = 4;
+            if (maxCols > 12) maxCols = 12;
+            return Math.Max(1, Math.Min(maxCols, itemCount));
+        }
+
         private void LayoutPopup()
         {
             if (this.IsDisposed || flow == null || flow.IsDisposed) return;
             var children = CurrentFolder().Children != null ? CurrentFolder().Children : new List<ShortcutItem>();
             int count = children.Count;
-            int cols = Math.Max(1, Math.Min(4, count));
+            int cols = ComputePopupColumns(settings != null ? settings.FolderPopupColumns : 4, count);
             int rows = Math.Max(1, (int)Math.Ceiling(count / (double)cols));
 
             var wa = openScreen != null ? openScreen.WorkingArea : Screen.PrimaryScreen.WorkingArea;
@@ -11301,6 +11834,13 @@ namespace WinPanel
                     tile.Invalidate();
                     if (onChanged != null) onChanged();
                 });
+                if (!string.IsNullOrEmpty(child.Path))
+                    menu.MenuItems.Add(Loc.S("Shortcut chain...", "Стек цепочки ярлыка..."), (s2, e2) =>
+                    {
+                        suppressDeactivate = true;
+                        try { MainForm.ShowShortcutChain(child.Path, this); }
+                        finally { suppressDeactivate = false; }
+                    });
                 menu.MenuItems.Add(Loc.S("Remove from Panel"), (s2, e2) =>
                 {
                     suppressDeactivate = true;
@@ -11313,9 +11853,17 @@ namespace WinPanel
                     Rebuild();
                 });
             }
-            if (!child.IsFolder && !string.IsNullOrEmpty(child.Path) && child.Path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+            if ((!editMode && !string.IsNullOrEmpty(child.Path)) || (!child.IsFolder && !string.IsNullOrEmpty(child.Path) && child.Path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)))
             {
-                menu.MenuItems.Add(Loc.S("Open shortcut location", "Открыть папку ярлыка"), (s2, e2) => MainForm.OpenShortcutLocation(child.Path));
+                if (!editMode && !string.IsNullOrEmpty(child.Path))
+                    menu.MenuItems.Add(Loc.S("Shortcut chain...", "Стек цепочки ярлыка..."), (s2, e2) =>
+                    {
+                        suppressDeactivate = true;
+                        try { MainForm.ShowShortcutChain(child.Path, this); }
+                        finally { suppressDeactivate = false; }
+                    });
+                if (!child.IsFolder && !string.IsNullOrEmpty(child.Path) && child.Path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+                    menu.MenuItems.Add(Loc.S("Open shortcut location", "Открыть папку ярлыка"), (s2, e2) => MainForm.OpenShortcutLocation(child.Path));
             }
             if (menu.MenuItems.Count > 0)
                 MainForm.ShowAndDisposeMenu(menu, tile, location);
@@ -11684,6 +12232,7 @@ namespace WinPanel
         public Func<int> GetRows;
         public Action SaveAndRelayout; // save + tile reflow + panel invalidate
         public Action DeleteAction;
+        public Action<MenuItem> FillMoveToTab;
         public Action OnAfterCreateName;
         // True while the panel is in the red multi-select edit state: group
         // reveal, rename, the size menu and the header drag exist only there.
@@ -12208,6 +12757,11 @@ namespace WinPanel
             m.MenuItems.Add(fixWHItem);
             m.MenuItems.Add("-");
             m.MenuItems.Add(new MenuItem(Loc.S("Rename group", "Переименовать группу"), delegate { BeginEdit(); }));
+            if (FillMoveToTab != null)
+            {
+                var moveItem = m.MenuItems.Add(Loc.S("Move group to tab", "Переместить группу на вкладку"));
+                FillMoveToTab(moveItem);
+            }
             m.MenuItems.Add(new MenuItem(Loc.S("Delete group", "Удалить группу"), delegate
             {
                 if (DeleteAction != null) DeleteAction();
@@ -13568,6 +14122,213 @@ namespace WinPanel
 
     // Themed editor for an item's description. The description feeds the panel
     // search and pops up as a hover tooltip — the dialog says so explicitly.
+    public class ShortcutChainDialog : Form
+    {
+        private ToolTip tip;
+        private Font bodyFont;
+        private Font titleFont;
+        private Font sectionFont;
+        private Color bgColor;
+        private Color panelColor;
+        private Color hoverColor;
+        private Color textColor;
+        private Color dimColor;
+        private Color lineColor;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern int SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool ReleaseCapture();
+
+        public ShortcutChainDialog(string startPath)
+        {
+            Settings st = MainForm.CurrentSettings;
+            bgColor = UiPalette.Bg;
+            panelColor = UiPalette.Panel;
+            hoverColor = UiPalette.Hover;
+            textColor = UiPalette.Text;
+            dimColor = UiPalette.Dim;
+            lineColor = (st != null && st.IsLightTheme)
+                ? Color.FromArgb(208, 208, 214)
+                : Color.FromArgb(72, 72, 78);
+
+            this.FormBorderStyle = FormBorderStyle.None;
+            this.StartPosition = FormStartPosition.CenterParent;
+            this.ShowInTaskbar = false;
+            this.MaximizeBox = false;
+            this.MinimizeBox = false;
+            this.KeyPreview = true;
+            this.BackColor = bgColor;
+            this.ForeColor = textColor;
+            bodyFont = st != null ? Settings.MakeFont(st.FontUiName, st.FontUiSize) : new Font("Segoe UI", 9.5f);
+            this.Font = bodyFont;
+            titleFont = Settings.MakeFont(st != null ? st.FontUiName : "Segoe UI", (st != null ? st.FontUiSize : 10) + 1, FontStyle.Bold);
+            sectionFont = Settings.MakeFont(st != null ? st.FontUiName : "Segoe UI", Math.Max(8, (st != null ? st.FontUiSize : 10) - 1), FontStyle.Bold);
+            tip = new ToolTip { InitialDelay = 120, ReshowDelay = 80, AutoPopDelay = 15000, ShowAlways = true };
+
+            int dlgW = 760;
+            var header = new Panel { Dock = DockStyle.Top, Height = Math.Max(38, titleFont.Height + 16), BackColor = panelColor };
+            var lblTitle = new Label
+            {
+                Text = Loc.S("Shortcut chain", "Стек цепочки ярлыка"),
+                Font = titleFont,
+                ForeColor = textColor,
+                AutoSize = true,
+                Location = new Point(16, Math.Max(6, (header.Height - titleFont.Height) / 2))
+            };
+            var btnClose = new Button
+            {
+                Text = "×",
+                Width = 36,
+                Dock = DockStyle.Right,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = panelColor,
+                ForeColor = textColor,
+                Cursor = Cursors.Hand
+            };
+            btnClose.FlatAppearance.BorderSize = 0;
+            btnClose.FlatAppearance.MouseOverBackColor = hoverColor;
+            btnClose.Click += (s, e) => this.Close();
+            header.Controls.Add(lblTitle);
+            header.Controls.Add(btnClose);
+            Action<MouseEventArgs> drag = e =>
+            {
+                if (e.Button == MouseButtons.Left) { ReleaseCapture(); SendMessage(Handle, 0xA1, 0x2, 0); }
+            };
+            header.MouseDown += (s, e) => drag(e);
+            lblTitle.MouseDown += (s, e) => drag(e);
+            this.Controls.Add(header);
+
+            var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = bgColor };
+            this.Controls.Add(body);
+            body.BringToFront();
+
+            List<MainForm.LnkChainStep> steps = MainForm.BuildLnkChainSteps(startPath);
+            var icoSteps = new List<MainForm.LnkChainStep>();
+            var lnkSteps = new List<MainForm.LnkChainStep>();
+            var targetSteps = new List<MainForm.LnkChainStep>();
+            foreach (var step in steps)
+            {
+                if (step.Category == "ico") icoSteps.Add(step);
+                else if (step.Category == "lnk") lnkSteps.Add(step);
+                else targetSteps.Add(step);
+            }
+
+            int innerW = dlgW - 32;
+            int y = 12;
+            y = AddChainSection(body, Loc.S("ico folder", "Папка ico"), icoSteps, innerW, y);
+            y = AddDivider(body, innerW, y);
+            y = AddChainSection(body, Loc.S("Internal .lnk hops", "Внутренние переходы .lnk"), lnkSteps, innerW, y);
+            y = AddDivider(body, innerW, y);
+            y = AddChainSection(body, Loc.S("Target file", "Реальный файл"), targetSteps, innerW, y);
+            y += 10;
+
+            int maxH = 560;
+            int totalH = Math.Min(maxH, header.Height + y + 8);
+            if (header.Height + y + 8 > maxH)
+            {
+                int shrink = SystemInformation.VerticalScrollBarWidth + 4;
+                foreach (Control c in body.Controls)
+                    c.Width = Math.Max(80, c.Width - shrink);
+            }
+            this.ClientSize = new Size(dlgW, Math.Max(180, totalH));
+            this.KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) this.Close(); };
+            GdiRegion.ApplyRoundRect(this, 15, 15);
+        }
+
+        private int AddDivider(Panel body, int innerW, int y)
+        {
+            var line = new Panel { Left = 16, Top = y + 4, Width = innerW, Height = 1, BackColor = lineColor };
+            body.Controls.Add(line);
+            return y + 12;
+        }
+
+        private int AddChainSection(Panel body, string title, List<MainForm.LnkChainStep> steps, int innerW, int y)
+        {
+            var lbl = new Label
+            {
+                Text = title,
+                Font = sectionFont,
+                ForeColor = dimColor,
+                Left = 16,
+                Top = y,
+                Width = innerW,
+                Height = sectionFont.Height + 4
+            };
+            body.Controls.Add(lbl);
+            y = lbl.Bottom + 4;
+
+            if (steps.Count == 0)
+            {
+                var empty = new Label
+                {
+                    Text = Loc.S("(none)", "(нет)"),
+                    ForeColor = dimColor,
+                    Left = 22,
+                    Top = y,
+                    Width = innerW - 12,
+                    Height = this.Font.Height + 6
+                };
+                body.Controls.Add(empty);
+                return empty.Bottom + 4;
+            }
+
+            int rowH = Math.Max(28, this.Font.Height + 12);
+            foreach (var stp in steps)
+            {
+                var step = stp;
+                string shortArgs = MainForm.ShortenChainArgs(step.Arguments, 36);
+                string rowText = step.Name + "  —  " + step.Path;
+                if (shortArgs.Length > 0) rowText += "  —  " + shortArgs;
+
+                var row = new Label
+                {
+                    Text = rowText,
+                    Left = 16,
+                    Top = y,
+                    Width = innerW,
+                    Height = rowH,
+                    Padding = new Padding(8, 0, 8, 0),
+                    TextAlign = ContentAlignment.MiddleLeft,
+                    AutoEllipsis = true,
+                    BackColor = panelColor,
+                    ForeColor = textColor,
+                    Cursor = Cursors.Hand,
+                    UseMnemonic = false
+                };
+                string tt = step.Path ?? "";
+                if (!string.IsNullOrEmpty(step.Arguments))
+                    tt += "\n" + Loc.S("Arguments: ", "Аргументы: ") + step.Arguments;
+                if (tt.Length > 0) tip.SetToolTip(row, tt);
+                row.MouseEnter += (s, e) => row.BackColor = hoverColor;
+                row.MouseLeave += (s, e) => row.BackColor = panelColor;
+                row.Click += (s, e) => MainForm.RevealInExplorer(step.Path);
+                body.Controls.Add(row);
+                y = row.Bottom + 4;
+            }
+            return y + 2;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            using (var pen = new Pen(Color.FromArgb(120, textColor)))
+                e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (tip != null) { try { tip.Dispose(); } catch { } tip = null; }
+                if (bodyFont != null) { try { bodyFont.Dispose(); } catch { } bodyFont = null; }
+                if (titleFont != null) { try { titleFont.Dispose(); } catch { } titleFont = null; }
+                if (sectionFont != null) { try { sectionFont.Dispose(); } catch { } sectionFont = null; }
+            }
+            base.Dispose(disposing);
+        }
+    }
+
     public class DescriptionDialog : Form
     {
         private TextBox textBox;
