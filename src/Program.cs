@@ -4906,6 +4906,7 @@ namespace WinPanel
         // so a composed tile draws visibly smaller than a photo tile next to
         // it. Trim the margin away like the icon path does; a no-op when the
         // bitmap has no margin (an already-trimmed cache entry).
+        internal static int drawTileErrLogged;
         private static int blankFolderThumbLogged;
         private const int MinFolderComposeSolidPixels = 16;
 
@@ -4918,7 +4919,7 @@ namespace WinPanel
                 bool allTransparent;
                 int solidPixels;
                 Bitmap trimmed = IconExtractor.TrimTransparent(bmp, out allTransparent, out solidPixels, MinFolderComposeSolidPixels);
-                if (allTransparent || solidPixels < MinFolderComposeSolidPixels)
+                if (allTransparent || solidPixels < MinFolderComposeSolidPixels || IconExtractor.IsBlankOrGhostFolderImage(trimmed))
                 {
                     trimmed.Dispose();
                     return null;
@@ -5295,17 +5296,16 @@ namespace WinPanel
                 string typeIcon = FileTypes.GetIconForPath(item.Path);
                 if (!string.IsNullOrEmpty(typeIcon) && File.Exists(typeIcon))
                     return IconExtractor.LoadAny(typeIcon);
-                // Remembered extraction failure: the main-path chain below
-                // (thumbnail, folder preview, shell extraction) sleeps for the
-                // session or until the lazy retry - only the custom and
-                // type-icon branches above can still serve a live icon.
-                if (IconFailSleeps(item.Path)) return null;
                 // 3) photo/video live preview (photo itself, video frame) and the
                 // folder preview for directory tiles. Slow (network) sources run
                 // here on a worker thread, so the direct Directory.Exists probe
                 // is safe exactly when IsSlowIconSource is true.
                 bool isFolderPreview = item.IsFolder || IsFolderPathCached(item.Path) ||
                                        (IsSlowIconSource(item) && Directory.Exists(item.Path ?? ""));
+                // Remembered extraction failure: sleep for the session or until
+                // retry - folders still get the guaranteed standard folder icon.
+                if (IconFailSleeps(item.Path))
+                    return isFolderPreview ? GetFolderIconImage() : null;
                 Image mediaThumb = LoadMediaThumbnail(item.Path, 256, isFolderPreview);
                 if (mediaThumb != null) return mediaThumb;
                 // 4a) folder tiles: a fresh icon-only shell extraction at 96px
@@ -5321,12 +5321,24 @@ namespace WinPanel
                         Image cachedShell = MediaThumbGet(fsKey);
                         if (cachedShell != null) return cachedShell;
                         Image fresh = ShellItemApi.GetShellIcon(item.Path, 96);
-                        if (fresh != null) return MediaThumbPut(fsKey, fresh);
+                        if (fresh != null)
+                        {
+                            fresh = TrimFolderCompose(fresh);
+                            if (fresh != null) return MediaThumbPut(fsKey, fresh);
+                            if (System.Threading.Interlocked.Increment(ref blankFolderThumbLogged) <= 10)
+                                AppLog.Write("LoadIconForItem: discarded blank shell folder icon for " + item.Path);
+                        }
                     }
                     catch { }
                 }
                 // 4) standard shell icon (shell: paths = UWP apps)
                 Image shellIcon = IconExtractor.GetIconAuto(item.Path, true);
+                if (shellIcon != null && isFolderPreview)
+                {
+                    shellIcon = TrimFolderCompose(shellIcon);
+                    if (shellIcon == null && System.Threading.Interlocked.Increment(ref blankFolderThumbLogged) <= 10)
+                        AppLog.Write("LoadIconForItem: discarded blank cached folder icon for " + item.Path);
+                }
                 if (shellIcon != null) return shellIcon;
                 if (isFolderPreview) return GetFolderIconImage();
                 return null;
@@ -6137,7 +6149,13 @@ namespace WinPanel
                     {
                         using (var icon = ShellIcon.GetFolderIcon(ShellIcon.IconSize.Large, ShellIcon.FolderType.Closed))
                         {
-                            _closedFolderIcon = icon != null ? icon.ToBitmap() : SystemIcons.WinLogo.ToBitmap();
+                            Bitmap bmp = icon != null ? icon.ToBitmap() : null;
+                            if (bmp != null && !IconExtractor.HasVisiblePixels(bmp))
+                            {
+                                bmp.Dispose();
+                                bmp = null;
+                            }
+                            _closedFolderIcon = bmp != null ? bmp : SystemIcons.WinLogo.ToBitmap();
                         }
                     }
                     catch (Exception ex)
@@ -13613,7 +13631,11 @@ namespace WinPanel
                             var iconRect = new Rectangle(marginX, marginTop, w, h);
                             IconExtractor.DrawFitShared(e.Graphics, IconImage, iconRect, MainForm.IsAnyDragging);
                         }
-                        catch { }
+                        catch (Exception dex)
+                        {
+                            if (System.Threading.Interlocked.Exchange(ref MainForm.drawTileErrLogged, 1) == 0)
+                                AppLog.Write("TileControl.OnPaint draw icon", dex);
+                        }
                     }
                 }
 

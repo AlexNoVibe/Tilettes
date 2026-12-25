@@ -1102,6 +1102,92 @@ namespace WinPanel
             finally { src.UnlockBits(bd); }
         }
 
+        // Detects blank, faint-shadow, speck-only, or flat white/black folder
+        // previews/icons (e.g. corrupt white/transparent HBITMAPs from shell).
+        // Flat colored icons (e.g. monochrome gold/blue glyphs) are preserved.
+        // Zero-allocation: reuses tlsPixelBuf/tlsRowBuf.
+        internal static bool IsBlankOrGhostFolderImage(Bitmap src)
+        {
+            if (src == null || src.Width < 8 || src.Height < 8) return true;
+            int w = src.Width, h = src.Height;
+            int minStrong = Math.Max(24, (int)((long)w * h / 20)); // >= 5% of trimmed area
+            int strong = 0;
+            bool hasFirst = false;
+            byte fB = 0, fG = 0, fR = 0;
+            bool hasVariance = false;
+            var bd = src.LockBits(new Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            try
+            {
+                int stride = bd.Stride;
+                int absStride = Math.Abs(stride);
+                int total = absStride * h;
+                byte[] bytes = total <= 1024 * 1024 ? tlsPixelBuf : null;
+                if (total <= 1024 * 1024 && (bytes == null || bytes.Length < total))
+                {
+                    bytes = new byte[total];
+                    tlsPixelBuf = bytes;
+                }
+                if (bytes != null && stride > 0)
+                {
+                    Marshal.Copy(bd.Scan0, bytes, 0, total);
+                    for (int y = 0; y < h; y++)
+                    {
+                        int rowStart = y * stride;
+                        for (int x = 0; x < w; x++)
+                        {
+                            int idx = rowStart + x * 4;
+                            if (bytes[idx + 3] >= 64)
+                            {
+                                strong++;
+                                byte b = bytes[idx], g = bytes[idx + 1], r = bytes[idx + 2];
+                                if (!hasFirst) { fB = b; fG = g; fR = r; hasFirst = true; }
+                                else if (!hasVariance && (Math.Abs(b - fB) > 2 || Math.Abs(g - fG) > 2 || Math.Abs(r - fR) > 2))
+                                    hasVariance = true;
+                                if (strong >= minStrong && hasVariance) return false;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    var row = tlsRowBuf;
+                    if (row == null || row.Length < absStride)
+                    {
+                        row = new byte[absStride];
+                        tlsRowBuf = row;
+                    }
+                    long baseAddr = bd.Scan0.ToInt64();
+                    for (int y = 0; y < h; y++)
+                    {
+                        Marshal.Copy(new IntPtr(baseAddr + (long)y * stride), row, 0, absStride);
+                        for (int x = 0; x < w; x++)
+                        {
+                            int idx = x * 4;
+                            if (row[idx + 3] >= 64)
+                            {
+                                strong++;
+                                byte b = row[idx], g = row[idx + 1], r = row[idx + 2];
+                                if (!hasFirst) { fB = b; fG = g; fR = r; hasFirst = true; }
+                                else if (!hasVariance && (Math.Abs(b - fB) > 2 || Math.Abs(g - fG) > 2 || Math.Abs(r - fR) > 2))
+                                    hasVariance = true;
+                                if (strong >= minStrong && hasVariance) return false;
+                            }
+                        }
+                    }
+                }
+                if (strong < minStrong) return true;
+                if (!hasVariance)
+                {
+                    bool flatWhite = fR >= 245 && fG >= 245 && fB >= 245;
+                    bool flatBlack = fR <= 10 && fG <= 10 && fB <= 10;
+                    if (flatWhite || flatBlack) return true;
+                }
+                return false;
+            }
+            catch { return false; }
+            finally { src.UnlockBits(bd); }
+        }
+
         internal static Bitmap TrimTransparent(Bitmap src, out bool allTransparent)
         {
             int solidPixels;

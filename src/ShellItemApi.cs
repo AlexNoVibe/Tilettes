@@ -404,8 +404,9 @@ namespace WinPanel
                 if ((flags & SIIGBF_ICONONLY) != 0)
                 {
                     bool allTrans;
-                    Bitmap trimmed = IconExtractor.TrimTransparent(bmp, out allTrans);
-                    if (allTrans)
+                    int solidPixels;
+                    Bitmap trimmed = IconExtractor.TrimTransparent(bmp, out allTrans, out solidPixels, 16);
+                    if (allTrans || solidPixels < 16)
                     {
                         trimmed.Dispose();
                         return null;

@@ -998,20 +998,55 @@ namespace WinPanel.Tests
                 if (res != null) res.Dispose();
             }
 
-            var sixteen = new Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            Image sixteenRes = null;
-            try
+            // A 16x1 pure-white line is visually invisible on light themes -> MUST be rejected.
+            using (var sixteen = new Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
             {
                 for (int i = 0; i < 16; i++) sixteen.SetPixel(10 + i, 10, Color.FromArgb(200, 255, 255, 255));
-                sixteenRes = MainForm.TrimFolderCompose(sixteen);
-                Runner.Check("TrimFolderCompose: 16 solid pixels accepted and trimmed",
-                    sixteenRes != null && sixteenRes.Width == 16 && sixteenRes.Height == 1,
-                    sixteenRes != null ? (sixteenRes.Width + "x" + sixteenRes.Height) : "null");
+                Image res = MainForm.TrimFolderCompose(sixteen);
+                Runner.Check("TrimFolderCompose: 16x1 white line rejected", res == null, "");
+                if (res != null) res.Dispose();
+            }
+
+            // Solid uniform pure-white 64x64 bitmap (corrupt blank shell HBITMAP) -> MUST be rejected.
+            using (var solidWhite = new Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(solidWhite)) g.Clear(Color.White);
+                Image res = MainForm.TrimFolderCompose(solidWhite);
+                Runner.Check("TrimFolderCompose: solid white 64x64 rejected", res == null, "");
+                if (res != null) res.Dispose();
+            }
+
+            // Faint shadow-only 64x64 bitmap (alpha = 32 < 64) -> MUST be rejected.
+            using (var faint = new Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(faint)) g.Clear(Color.FromArgb(32, 80, 80, 80));
+                Image res = MainForm.TrimFolderCompose(faint);
+                Runner.Check("TrimFolderCompose: faint alpha=32 ghost rejected", res == null, "");
+                if (res != null) res.Dispose();
+            }
+
+            // Realistic multi-color folder glyph centered inside 64x64 -> MUST be accepted and trimmed.
+            var realFolder = new Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            Image realRes = null;
+            try
+            {
+                using (var g = Graphics.FromImage(realFolder))
+                {
+                    g.Clear(Color.Transparent);
+                    using (var b1 = new SolidBrush(Color.FromArgb(255, 240, 200, 80)))
+                        g.FillRectangle(b1, 16, 20, 32, 24);
+                    using (var b2 = new SolidBrush(Color.FromArgb(255, 200, 150, 40)))
+                        g.FillRectangle(b2, 16, 16, 14, 6);
+                }
+                realRes = MainForm.TrimFolderCompose(realFolder);
+                Runner.Check("TrimFolderCompose: real folder accepted and trimmed",
+                    realRes != null && realRes.Width == 32 && realRes.Height == 28,
+                    realRes != null ? (realRes.Width + "x" + realRes.Height) : "null");
             }
             finally
             {
-                if (sixteenRes != null) sixteenRes.Dispose();
-                else sixteen.Dispose();
+                if (realRes != null) realRes.Dispose();
+                else realFolder.Dispose();
             }
 
             var real = new Bitmap(128, 128, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
