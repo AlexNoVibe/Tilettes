@@ -1649,7 +1649,57 @@ namespace WinPanel.Tests
 
             var tallGroups = new List<TileGroup> { new TileGroup { X = 0, Y = 1, W = 8, H = 18 } };
             Point pRowCap = MainForm.ComputeMovedGroupOrigin(grp, tallGroups, null, 16, 20);
-            Runner.CheckEq("MoveGroup clamps Y inside maxRows", "17", pRowCap.Y.ToString());
+            Runner.CheckEq("MoveGroup pushes below tall group instead of overlapping", "19", pRowCap.Y.ToString());
+
+            // ContentBottomRow: empty = 1, groups + items max
+            Runner.CheckEq("ContentBottomRow empty returns 1", "1", MainForm.ComputeContentBottomRow(null, null).ToString());
+            Runner.CheckEq("ContentBottomRow uses max of groups and items", "19",
+                MainForm.ComputeContentBottomRow(tallGroups, looseItems).ToString());
+
+            // MoveItemsToTab placement: keeps exact coords when all fit
+            var moveFit = new List<ShortcutItem>
+            {
+                new ShortcutItem { GridX = 0, GridY = 0, Size = 2 },
+                new ShortcutItem { GridX = 6, GridY = 0, Size = 2 }
+            };
+            var posFit = MainForm.ComputeMovedItemsPositions(moveFit, looseItems, null, 16, 16);
+            Runner.CheckEq("MoveItems keeps X0 when free", "0", posFit[0].X.ToString());
+            Runner.CheckEq("MoveItems keeps Y0 when free", "0", posFit[0].Y.ToString());
+            Runner.CheckEq("MoveItems keeps X1 when free", "6", posFit[1].X.ToString());
+
+            // MoveItemsToTab placement: collision packs ALL below existing content (bottom = max(4, 5) = 5)
+            var moveCollide = new List<ShortcutItem>
+            {
+                new ShortcutItem { GridX = 3, GridY = 2, Size = 2 }, // overlaps looseItems (3,2,2x2)
+                new ShortcutItem { GridX = 10, GridY = 0, Size = 4 }
+            };
+            var posCollide = MainForm.ComputeMovedItemsPositions(moveCollide, looseItems, existing, 6, 16);
+            Runner.CheckEq("MoveItems collision starts at x=0", "0", posCollide[0].X.ToString());
+            Runner.CheckEq("MoveItems collision starts below content", "5", posCollide[0].Y.ToString());
+            Runner.CheckEq("MoveItems collision places next beside when fits", "2", posCollide[1].X.ToString());
+            Runner.CheckEq("MoveItems collision same row when fits", "5", posCollide[1].Y.ToString());
+
+            // MoveItemsToTab collision with EMPTY targetGroup must NOT drop inside group
+            var emptyGrp = new List<TileGroup> { new TileGroup { X = 0, Y = 1, W = 6, H = 4 } };
+            var intoGrp = new List<ShortcutItem> { new ShortcutItem { GridX = 1, GridY = 1, Size = 2 } };
+            var posGrpCollide = MainForm.ComputeMovedItemsPositions(intoGrp, null, emptyGrp, 16, 16);
+            Runner.CheckEq("MoveItems avoids empty group (moves below)", "5", posGrpCollide[0].Y.ToString());
+
+            // MoveItemsToTab self-collision + row wrap + empty/null list
+            var selfCol = new List<ShortcutItem>
+            {
+                new ShortcutItem { GridX = 0, GridY = 0, Size = 4 },
+                new ShortcutItem { GridX = 2, GridY = 0, Size = 4 }
+            };
+            var posWrap = MainForm.ComputeMovedItemsPositions(selfCol, null, null, 6, 16);
+            Runner.CheckEq("MoveItems self-collision wraps row x=0", "0", posWrap[1].X.ToString());
+            Runner.CheckEq("MoveItems self-collision wraps row y=5", "5", posWrap[1].Y.ToString());
+            Runner.CheckEq("MoveItems null returns empty", "0",
+                MainForm.ComputeMovedItemsPositions(null, null, null, 16, 16).Count.ToString());
+
+            // Search row height helper: never clips box + bottom margin
+            Runner.CheckEq("SearchRowHeight floor 31", "31", MainForm.ComputeSearchRowHeight(9, 5, 18).ToString());
+            Runner.CheckEq("SearchRowHeight accommodates tall box", "45", MainForm.ComputeSearchRowHeight(14, 5, 34).ToString());
 
             Runner.CheckEq("PopupCols default cap 4 for 10 items", "4", FolderPopupForm.ComputePopupColumns(4, 10).ToString());
             Runner.CheckEq("PopupCols custom 6 for 10 items", "6", FolderPopupForm.ComputePopupColumns(6, 10).ToString());

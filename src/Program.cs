@@ -32,6 +32,11 @@ namespace WinPanel
         private System.Windows.Forms.Timer activeTabSaveTimer;
         private bool activeTabSaveDirty;
         private static volatile bool isAnyDragging;
+        internal static volatile bool IsCapturingHotkey;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool IsWindowEnabled(IntPtr hWnd);
+
         internal static bool IsAnyDragging { get { return isAnyDragging; } }
         internal static int GroupLayoutVersion;
         private static readonly object SharedFailIconGate = new object();
@@ -1404,7 +1409,6 @@ namespace WinPanel
 
         private void OpenSettings()
         {
-            SuspendHooks();
             try
             {
                 Rectangle liveRect = WindowState == FormWindowState.Normal ? new Rectangle(this.Location, this.Size) : this.RestoreBounds;
@@ -1414,8 +1418,8 @@ namespace WinPanel
                 try
                 {
                 using (var sf = new SettingsForm(settings, settingsPath, liveRect, tabNames))
-            {
-                if (sf.ShowDialog() == DialogResult.OK)
+                {
+                    if (sf.ShowDialog(this) == DialogResult.OK)
                 {
                     // A backup archive requested in the dialog is unpacked first;
                     // the reload below then picks the restored files up from disk,
@@ -1502,10 +1506,7 @@ namespace WinPanel
                 SetIconQueueSuspended(false); 
             }
             }
-            finally
-            {
-                ResumeHooks();
-            }
+            catch (Exception ex) { AppLog.Write("OpenSettings", ex); }
         }
 
         // Settings → "Rebuild icons & paths": walks every item of every tab,
@@ -2219,12 +2220,18 @@ namespace WinPanel
         // thread, which legitimizes the call (classic launcher technique).
         private void ForceForeground()
         {
+            ForceForegroundHandle(this.Handle);
+        }
+
+        private void ForceForegroundHandle(IntPtr target)
+        {
             try
             {
+                if (target == IntPtr.Zero) return;
                 IntPtr fore = GetForegroundWindow();
-                if (fore == this.Handle) return;
-                SetForegroundWindow(this.Handle);
-                if (GetForegroundWindow() == this.Handle) return;
+                if (fore == target) return;
+                SetForegroundWindow(target);
+                if (GetForegroundWindow() == target) return;
                 if (fore == IntPtr.Zero) return;
                 uint forePid;
                 uint foreThread = GetWindowThreadProcessId(fore, out forePid);
@@ -2232,7 +2239,7 @@ namespace WinPanel
                 if (foreThread == 0 || foreThread == thisThread) return;
                 if (AttachThreadInput(thisThread, foreThread, true))
                 {
-                    try { SetForegroundWindow(this.Handle); }
+                    try { SetForegroundWindow(target); }
                     finally { AttachThreadInput(thisThread, foreThread, false); }
                 }
             }
@@ -3581,6 +3588,11 @@ namespace WinPanel
             return cachedSearchResultsTextColor;
         }
 
+        internal static int ComputeSearchRowHeight(int fontSize, int boxTop, int boxHeight)
+        {
+            return Math.Max(31, Math.Max(fontSize + 22, boxTop + boxHeight + 6));
+        }
+
         private void ApplySearchBoxFont(TextBox box, Panel searchRow)
         {
             if (box == null || box.IsDisposed) return;
@@ -3615,8 +3627,14 @@ namespace WinPanel
             box.ForeColor = Settings.ParseColor(settings.SearchBoxFontColor, textColor);
             if (searchRow != null)
             {
-                searchRow.Height = Math.Max(31, bfs + 22);
+                int boxH = Math.Max(box.Height, box.PreferredHeight);
+                int rowH = ComputeSearchRowHeight(bfs, box.Top, boxH);
+                int delta = rowH - searchRow.Height;
+                searchRow.Height = rowH;
+                topSearchRowH = rowH;
                 box.Width = bfs > 13 ? 380 : 280;
+                if (delta != 0 && topPanel != null && searchRow.Parent == topPanel)
+                    topPanel.Height = Math.Max(rowH, topPanel.Height + delta);
             }
         }
 
@@ -3802,7 +3820,7 @@ namespace WinPanel
         {
             try
             {
-                if (nCode >= 0)
+                if (nCode >= 0 && !IsCapturingHotkey)
                 {
                     int msg = wParam.ToInt32();
                     int vkCode = System.Runtime.InteropServices.Marshal.ReadInt32(lParam, 0);
@@ -4156,7 +4174,7 @@ namespace WinPanel
         {
             try
             {
-                if (nCode >= 0)
+                if (nCode >= 0 && !IsCapturingHotkey)
                 {
                     int msg = wParam.ToInt32();
                     if (msg == WM_MOUSE_LUP_LL)
@@ -4627,17 +4645,90 @@ namespace WinPanel
             catch (Exception ex) { AppLog.Write("Win key hook", ex); }
         }
 
+        private Form FindActiveOwnedDialog()
+        {
+            try
+            {
+                var forms = Application.OpenForms;
+                for (int i = forms.Count - 1; i >= 0; i--)
+                {
+                    Form f = forms[i];
+                    if (f == null || f.IsDisposed || ReferenceEquals(f, this)) continue;
+                    if (!f.Visible) continue;
+                    // Walk ownership chain up to 4 hops to match SettingsForm,
+                    // ShortcutChainDialog (including ones owned by FolderPopupForm), etc.
+                    Form cur = f.Owner;
+                    for (int h = 0; h < 4 && cur != null; h++)
+                    {
+                        if (ReferenceEquals(cur, this)) return f;
+                        cur = cur.Owner;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
         // The captured Start button: show the panel (search focused) or hide it.
         private void ToggleByWinKey()
         {
             try
             {
+                IntPtr fore = GetForegroundWindow();
+                Form activeDlg = FindActiveOwnedDialog();
+                if (activeDlg != null)
+                {
+                    // Native Win32 common dialogs (ColorDialog/OpenFileDialog/etc.)
+                    // disable activeDlg while open and are absent from OpenForms.
+                    // Never steal focus away from them or minimize beneath them.
+                    if (activeDlg.IsHandleCreated && !IsWindowEnabled(activeDlg.Handle))
+                        return;
+                    if (fore == activeDlg.Handle)
+                    {
+                        if (activeDlg is ShortcutChainDialog)
+                        {
+                            try { activeDlg.Close(); } catch { }
+                            // Defer Hide() until ShowDialog() finishes unwinding.
+                            try
+                            {
+                                BeginInvoke((MethodInvoker)delegate
+                                {
+                                    if (!this.IsDisposed)
+                                    {
+                                        FlushPendingActiveTabSave();
+                                        Records.FlushPendingSave();
+                                        this.Hide();
+                                        ScheduleIdleTrim();
+                                    }
+                                });
+                            }
+                            catch { }
+                        }
+                        else
+                        {
+                            // Preserve unsaved edits (e.g. SettingsForm): minimize instead of closing.
+                            try { this.WindowState = FormWindowState.Minimized; } catch { }
+                        }
+                    }
+                    else
+                    {
+                        RaiseTaskbarIfFullscreen(fore);
+                        if (this.Visible && this.WindowState == FormWindowState.Minimized)
+                            this.WindowState = FormWindowState.Normal;
+                        if (activeDlg.WindowState == FormWindowState.Minimized)
+                            activeDlg.WindowState = FormWindowState.Normal;
+                        try { activeDlg.Activate(); } catch { }
+                        ForceForegroundHandle(activeDlg.Handle);
+                    }
+                    return;
+                }
+
                 // Toggle on real foreground state, not just Visible: a panel that
                 // is visible but COVERED (e.g. by the mini explorer) used to hit
                 // the Hide() branch, so pressing Win made the covering window pop
                 // to front instead of bringing the panel up.
                 bool isActive = this.Visible && this.WindowState != FormWindowState.Minimized
-                                && GetForegroundWindow() == this.Handle;
+                                && fore == this.Handle;
                 if (isActive)
                 {
                     FlushPendingActiveTabSave();
@@ -8337,6 +8428,8 @@ namespace WinPanel
             // bottom strip across the whole width and the settings/edit row under
             // min/max/close is clipped to a 4px sliver.
             topPanel.Controls.SetChildIndex(rightPanel, topPanel.Controls.Count - 1);
+            topSearchRowH = searchRow.Height;
+            topPanel.Height = tabRows * tabPitch + searchRow.Height;
             panelSearchRow = searchRow;
             panelSearchBox = sBox;
             try
@@ -8629,7 +8722,33 @@ namespace WinPanel
             get { return Math.Max(1, settings.GridRows) + ExtraGridRows; }
         }
 
-        // Extends the scrollable area of a grid-layout panel over the extra rows;
+        internal static int ComputeContentBottomRow(List<TileGroup> groups, List<ShortcutItem> items)
+        {
+            int maxBottom = 1;
+            if (groups != null)
+            {
+                foreach (var g in groups)
+                {
+                    if (g == null) continue;
+                    int b = Math.Max(0, g.Y) + Math.Max(1, g.H);
+                    if (b > maxBottom) maxBottom = b;
+                }
+            }
+            if (items != null)
+            {
+                foreach (var it in items)
+                {
+                    if (it == null || it.GridX < 0 || it.GridY < 0) continue;
+                    int sz = it.Size > 0 && it.Size <= 6 ? it.Size : 1;
+                    int b = it.GridY + sz;
+                    if (b > maxBottom) maxBottom = b;
+                }
+            }
+            return maxBottom;
+        }
+
+        // Extends the scrollable area of a grid-layout panel over extra rows and
+        // any content placed below the visible grid (e.g. moved groups/items);
         // a free-layout panel must not keep a stale scroll range after a toggle.
         private void UpdateGridScrollArea(Panel panel, TabData tabData)
         {
@@ -8641,8 +8760,9 @@ namespace WinPanel
                     return;
                 }
                 int rows = Math.Max(1, settings.GridRows);
+                int totalRows = Math.Max(rows + ExtraGridRows, ComputeContentBottomRow(tabData.Groups, tabData.Items));
                 int cellHeight = Math.Max(1, panel.ClientSize.Height / rows);
-                var minSize = new Size(0, (rows + ExtraGridRows) * cellHeight);
+                var minSize = new Size(0, totalRows * cellHeight);
                 if (panel.AutoScrollMinSize != minSize) panel.AutoScrollMinSize = minSize;
             }
             catch { }
@@ -8663,9 +8783,10 @@ namespace WinPanel
                 int rows = Math.Max(1, settings.GridRows);
                 int cellWidth = Math.Max(1, panel.ClientSize.Width / cols);
                 int cellHeight = Math.Max(1, panel.ClientSize.Height / rows);
-                // Keep the scrollable area over the extra rows (rows below the
-                // visible grid): even with no tiles there the panel scrolls.
-                var minSize = new Size(0, (rows + Math.Max(0, settings.GridExtraRows)) * cellHeight);
+                // Keep the scrollable area over the extra rows and any overflow content.
+                int totalScrollRows = Math.Max(rows + Math.Max(0, settings.GridExtraRows),
+                    ComputeContentBottomRow(tabData.Groups, tabData.Items));
+                var minSize = new Size(0, totalScrollRows * cellHeight);
                 if (panel.AutoScrollMinSize != minSize) panel.AutoScrollMinSize = minSize;
                 // Child Location inside an AutoScroll panel is PHYSICAL while
                 // scrolled (the scroll shifts children): add the scroll offset
@@ -9942,7 +10063,11 @@ namespace WinPanel
                                 fMenu.MenuItems.Add(Loc.S("Aura color...", "Цвет ауры..."), (s2, e2) => EditItemAura(item, tile));
                                 fMenu.MenuItems.Add(Loc.S("Change Icon"), (s2, e2) => ChangeItemIcon(item, tile));
                                 if (!string.IsNullOrEmpty(item.Path))
-                                    fMenu.MenuItems.Add(Loc.S("Shortcut chain...", "Стек цепочки ярлыка..."), (s2, e2) => ShowShortcutChain(item.Path));
+                                    fMenu.MenuItems.Add(Loc.S("Shortcut chain...", "Стек цепочки ярлыка..."), (s2, e2) =>
+                                    {
+                                        string cp = item.Path;
+                                        BeginInvoke((MethodInvoker)delegate { ShowShortcutChain(cp); });
+                                    });
                                 fMenu.MenuItems.Add(Loc.S("Remove"), (s2, e2) => RemoveItem(panel, tile, item, tabData));
                                 var fMoveMenu = fMenu.MenuItems.Add(Loc.S("Move to tab", "Переместить на вкладку"));
                                 FillMoveToTabMenu(fMoveMenu, panel, tabData, new List<ShortcutItem> { item });
@@ -9950,7 +10075,11 @@ namespace WinPanel
                             else if (!string.IsNullOrEmpty(item.Path))
                             {
                                 if (fMenu.MenuItems.Count > 0) fMenu.MenuItems.Add("-");
-                                fMenu.MenuItems.Add(Loc.S("Shortcut chain...", "Стек цепочки ярлыка..."), (s2, e2) => ShowShortcutChain(item.Path));
+                                fMenu.MenuItems.Add(Loc.S("Shortcut chain...", "Стек цепочки ярлыка..."), (s2, e2) =>
+                                {
+                                    string cp = item.Path;
+                                    BeginInvoke((MethodInvoker)delegate { ShowShortcutChain(cp); });
+                                });
                             }
                             ShowAndDisposeMenu(fMenu, tile, e.Location);
                         }
@@ -9964,7 +10093,11 @@ namespace WinPanel
                                 () => MoveItemOutOfFolder(panel, tabData, item),
                                 () => OpenContainingFolder(item),
                                 (!string.IsNullOrEmpty(item.Path) && item.Path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) ? new Action(() => OpenShortcutLocation(item.Path)) : null,
-                                !string.IsNullOrEmpty(item.Path) ? new Action(() => ShowShortcutChain(item.Path)) : null,
+                                !string.IsNullOrEmpty(item.Path) ? new Action(() =>
+                                {
+                                    string cp = item.Path;
+                                    BeginInvoke((MethodInvoker)delegate { ShowShortcutChain(cp); });
+                                }) : null,
                                 (!string.IsNullOrEmpty(item.Path) && Directory.Exists(item.Path)) ? new Action(delegate() { OpenMiniExplorer(item); }) : null,
                                 () => ChangeIconSize(item, tile, panel, tabData, 1),
                                 () => ChangeIconSize(item, tile, panel, tabData, 2),
@@ -10992,6 +11125,83 @@ namespace WinPanel
             return null;
         }
 
+        // Computes positions for moved items on a grid tab: keeps each item's
+        // original (GridX, GridY) if ALL of them fit cleanly without colliding
+        // with existing items or each other; otherwise packs all of them cleanly
+        // below all existing groups and items (visible via scrolling).
+        internal static List<Point> ComputeMovedItemsPositions(
+            List<ShortcutItem> items, List<ShortcutItem> targetItems, List<TileGroup> targetGroups,
+            int cols, int maxRows)
+        {
+            var result = new List<Point>(items != null ? items.Count : 0);
+            if (items == null || items.Count == 0) return result;
+            int c = Math.Max(1, cols);
+            int r = Math.Max(1, maxRows);
+
+            bool allFitInPlace = true;
+            var placed = new List<Rectangle>();
+            if (targetGroups != null)
+            {
+                foreach (var g in targetGroups)
+                {
+                    if (g == null) continue;
+                    placed.Add(new Rectangle(g.X, g.Y, Math.Max(1, g.W), Math.Max(1, g.H)));
+                }
+            }
+            if (targetItems != null)
+            {
+                foreach (var ex in targetItems)
+                {
+                    if (ex == null || ex.GridX < 0 || ex.GridY < 0) continue;
+                    int sz = ex.Size > 0 && ex.Size <= 6 ? ex.Size : 1;
+                    placed.Add(new Rectangle(ex.GridX, ex.GridY, sz, sz));
+                }
+            }
+            for (int i = 0; i < items.Count; i++)
+            {
+                var it = items[i];
+                if (it == null) { result.Add(Point.Empty); continue; }
+                int sz = it.Size > 0 && it.Size <= 6 ? it.Size : 1;
+                int gx = it.GridX, gy = it.GridY;
+                if (gx < 0 || gy < 0 || gx + sz > c || gy + sz > r)
+                {
+                    allFitInPlace = false;
+                    break;
+                }
+                var rect = new Rectangle(gx, gy, sz, sz);
+                for (int j = 0; j < placed.Count; j++)
+                {
+                    if (placed[j].IntersectsWith(rect)) { allFitInPlace = false; break; }
+                }
+                if (!allFitInPlace) break;
+                placed.Add(rect);
+                result.Add(new Point(gx, gy));
+            }
+            if (allFitInPlace) return result;
+
+            // Pack all moved items below existing content on the target tab.
+            result.Clear();
+            int curX = 0;
+            int curY = ComputeContentBottomRow(targetGroups, targetItems);
+            int rowH = 0;
+            for (int i = 0; i < items.Count; i++)
+            {
+                var it = items[i];
+                if (it == null) { result.Add(Point.Empty); continue; }
+                int sz = Math.Min(c, it.Size > 0 && it.Size <= 6 ? it.Size : 1);
+                if (curX > 0 && curX + sz > c)
+                {
+                    curX = 0;
+                    curY += rowH;
+                    rowH = 0;
+                }
+                result.Add(new Point(curX, curY));
+                curX += sz;
+                if (sz > rowH) rowH = sz;
+            }
+            return result;
+        }
+
         // Moves one or several items from the current visible list of `fromTab`
         // into `toTab` (grid placement, save, UI rebuild).
         internal void MoveItemsToTab(List<ShortcutItem> items, TabData fromTab, TabData toTab)
@@ -11000,20 +11210,35 @@ namespace WinPanel
             {
                 if (items == null || items.Count == 0 || toTab == null || ReferenceEquals(fromTab, toTab)) return;
                 var fromList = GetCurrentItems(fromTab);
-                int cols = Math.Max(1, settings.GridColumns);
-                int rows = TotalGridRows;
+                var moving = new List<ShortcutItem>();
                 foreach (var it in items)
                 {
-                    if (it == null) continue;
-                    fromList.Remove(it);
-                    if (toTab.IsGridLayout)
-                        PlaceInGrid(toTab.Items, it, 0, 0, cols, rows);
-                    else
+                    if (it != null) moving.Add(it);
+                }
+                if (moving.Count == 0) return;
+                foreach (var it in moving) fromList.Remove(it);
+                if (toTab.Items == null) toTab.Items = new List<ShortcutItem>();
+
+                if (toTab.IsGridLayout)
+                {
+                    int cols = Math.Max(1, settings.GridColumns);
+                    int rows = TotalGridRows;
+                    List<Point> positions = ComputeMovedItemsPositions(moving, toTab.Items, toTab.Groups, cols, rows);
+                    for (int i = 0; i < moving.Count; i++)
+                    {
+                        moving[i].GridX = positions[i].X;
+                        moving[i].GridY = positions[i].Y;
+                        toTab.Items.Add(moving[i]);
+                    }
+                }
+                else
+                {
+                    foreach (var it in moving)
                     {
                         it.X = it.X >= 0 ? it.X : 30;
                         it.Y = it.Y >= 0 ? it.Y : 30;
+                        toTab.Items.Add(it);
                     }
-                    toTab.Items.Add(it);
                 }
                 multiSelection.Clear();
                 records.Save(recordsPath);
@@ -11027,6 +11252,10 @@ namespace WinPanel
             return ComputeMovedGroupOrigin(grp, targetGroups, null, cols, int.MaxValue);
         }
 
+        // Places a moved group at its existing spot if it fits cleanly inside
+        // cols/maxRows without overlapping any existing group or item; otherwise
+        // pushes the entire group intact below ALL existing groups and items
+        // (never clamps it back upward onto existing tiles).
         internal static Point ComputeMovedGroupOrigin(TileGroup grp, List<TileGroup> targetGroups, List<ShortcutItem> targetItems, int cols, int maxRows)
         {
             int c = Math.Max(1, cols);
@@ -11034,36 +11263,39 @@ namespace WinPanel
             int h = Math.Max(1, grp.H);
             int x = Math.Max(0, Math.Min(grp.X, c - w));
             int y = Math.Max(1, grp.Y);
-            bool overlaps = false;
-            int maxBottom = 1;
-            if (targetGroups != null)
+            bool fitsInPlace = (maxRows >= int.MaxValue || y + h <= maxRows);
+            if (fitsInPlace && targetGroups != null)
             {
                 foreach (var og in targetGroups)
                 {
                     if (og == null) continue;
-                    int bottom = og.Y + Math.Max(1, og.H);
-                    if (bottom > maxBottom) maxBottom = bottom;
                     if (x < og.X + Math.Max(1, og.W) && x + w > og.X &&
                         y < og.Y + Math.Max(1, og.H) && y + h > og.Y)
-                        overlaps = true;
+                    {
+                        fitsInPlace = false;
+                        break;
+                    }
                 }
             }
-            if (targetItems != null)
+            if (fitsInPlace && targetItems != null)
             {
                 foreach (var it in targetItems)
                 {
                     if (it == null || it.GridX < 0 || it.GridY < 0) continue;
                     int sz = it.Size > 0 && it.Size <= 6 ? it.Size : 1;
-                    int bottom = it.GridY + sz;
-                    if (bottom > maxBottom) maxBottom = bottom;
                     if (x < it.GridX + sz && x + w > it.GridX &&
                         y < it.GridY + sz && y + h > it.GridY)
-                        overlaps = true;
+                    {
+                        fitsInPlace = false;
+                        break;
+                    }
                 }
             }
-            if (overlaps) y = maxBottom;
-            if (maxRows < int.MaxValue && maxRows >= h && y + h > maxRows)
-                y = Math.Max(1, maxRows - h);
+            if (!fitsInPlace)
+            {
+                int bottomY = ComputeContentBottomRow(targetGroups, targetItems);
+                return new Point(x, Math.Max(1, bottomY));
+            }
             return new Point(x, y);
         }
 
@@ -11112,9 +11344,10 @@ namespace WinPanel
                 foreach (var it in members)
                 {
                     int sz = ClampItemSize(it.Size);
-                    int prefX = Math.Max(0, Math.Min(cols - sz, it.GridX + dx));
-                    int prefY = Math.Max(0, Math.Min(Math.Max(0, rows - sz), it.GridY + dy));
-                    PlaceInGrid(toTab.Items, it, prefX, prefY, cols, rows);
+                    // Preserve member offsets inside the group; never clamp Y upward
+                    // onto existing tiles (UpdateGridScrollArea extends to show it).
+                    it.GridX = Math.Max(0, Math.Min(cols - sz, it.GridX + dx));
+                    it.GridY = Math.Max(0, it.GridY + dy);
                     toTab.Items.Add(it);
                 }
 
@@ -11837,9 +12070,14 @@ namespace WinPanel
                 if (!string.IsNullOrEmpty(child.Path))
                     menu.MenuItems.Add(Loc.S("Shortcut chain...", "Стек цепочки ярлыка..."), (s2, e2) =>
                     {
-                        suppressDeactivate = true;
-                        try { MainForm.ShowShortcutChain(child.Path, this); }
-                        finally { suppressDeactivate = false; }
+                        string cp = child.Path;
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            if (this.IsDisposed) return;
+                            suppressDeactivate = true;
+                            try { MainForm.ShowShortcutChain(cp, this); }
+                            finally { suppressDeactivate = false; }
+                        });
                     });
                 menu.MenuItems.Add(Loc.S("Remove from Panel"), (s2, e2) =>
                 {
@@ -11858,9 +12096,14 @@ namespace WinPanel
                 if (!editMode && !string.IsNullOrEmpty(child.Path))
                     menu.MenuItems.Add(Loc.S("Shortcut chain...", "Стек цепочки ярлыка..."), (s2, e2) =>
                     {
-                        suppressDeactivate = true;
-                        try { MainForm.ShowShortcutChain(child.Path, this); }
-                        finally { suppressDeactivate = false; }
+                        string cp = child.Path;
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            if (this.IsDisposed) return;
+                            suppressDeactivate = true;
+                            try { MainForm.ShowShortcutChain(cp, this); }
+                            finally { suppressDeactivate = false; }
+                        });
                     });
                 if (!child.IsFolder && !string.IsNullOrEmpty(child.Path) && child.Path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
                     menu.MenuItems.Add(Loc.S("Open shortcut location", "Открыть папку ярлыка"), (s2, e2) => MainForm.OpenShortcutLocation(child.Path));
@@ -14302,7 +14545,12 @@ namespace WinPanel
                 if (tt.Length > 0) tip.SetToolTip(row, tt);
                 row.MouseEnter += (s, e) => row.BackColor = hoverColor;
                 row.MouseLeave += (s, e) => row.BackColor = panelColor;
-                row.Click += (s, e) => MainForm.RevealInExplorer(step.Path);
+                row.Click += (s, e) =>
+                {
+                    string target = step.Path;
+                    this.Close();
+                    MainForm.RevealInExplorer(target);
+                };
                 body.Controls.Add(row);
                 y = row.Bottom + 4;
             }

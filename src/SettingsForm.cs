@@ -780,6 +780,9 @@ namespace WinPanel
                 if (e.KeyCode == Keys.Escape || e.KeyCode == Keys.Back || e.KeyCode == Keys.Delete) e.IsInputKey = true;
             };
             txtHotkey.KeyDown += HotkeyCaptureKeyDown;
+            txtHotkey.Enter += (s, e) => { MainForm.IsCapturingHotkey = true; };
+            txtHotkey.Leave += (s, e) => { MainForm.IsCapturingHotkey = false; };
+            this.FormClosed += (s, e) => { MainForm.IsCapturingHotkey = false; };
             txtHotkey.TextChanged += (s, e) =>
             {
                 if (hotkeyTextLock) return;
