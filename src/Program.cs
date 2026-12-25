@@ -3198,7 +3198,8 @@ namespace WinPanel
                 {
                     // Left open on another virtual desktop: activating it as is
                     // would drag the view back there - re-home it first.
-                    MoveToCurrentDesktop(miniExplorer.Handle);
+                    if (settings != null && settings.MoveToCurrentDesktopOnShow)
+                        MoveToCurrentDesktop(miniExplorer.Handle);
                     miniExplorer.Activate();
                 }
             }
@@ -8276,16 +8277,18 @@ namespace WinPanel
 
                 var panelMenu = new ContextMenu();
                 TileGroup hitGroup = null;
+                Point panelMenuClickPt = Point.Empty;
                 panelMenu.Popup += (s, e) =>
                 {
                     panelMenu.MenuItems[0].Enabled = isEditMode;
                     panelMenu.MenuItems[1].Enabled = isEditMode && tabData.IsGridLayout;
-                    hitGroup = FindGroupAtPoint(layoutPanel, tabData, layoutPanel.PointToClient(Cursor.Position));
+                    panelMenuClickPt = layoutPanel.PointToClient(Cursor.Position);
+                    hitGroup = FindGroupAtPoint(layoutPanel, tabData, panelMenuClickPt);
                     panelMenu.MenuItems[2].Visible = hitGroup != null;
                     panelMenu.MenuItems[3].Visible = hitGroup != null;
                 };
                 panelMenu.MenuItems.Add(Loc.S("Create Folder", "Создать папку"), (s, e) => CreateFolder(layoutPanel, tabData));
-                panelMenu.MenuItems.Add(Loc.S("Create Group", "Создать группу"), (s, e) => CreateGroup(layoutPanel, tabData));
+                panelMenu.MenuItems.Add(Loc.S("Create Group", "Создать группу"), (s, e) => CreateGroup(layoutPanel, tabData, panelMenuClickPt));
                 panelMenu.MenuItems.Add(Loc.S("Group: Background & frame...", "Группа: фон и рамка..."), (s, e) =>
                 {
                     if (hitGroup == null) return;
@@ -9389,28 +9392,95 @@ namespace WinPanel
             }
         }
 
-        // Creates an auto-sized group (8 x 3 cells by default) below the
-        // existing ones and opens the inline name editor on it right away -
-        // an unnamed group stays completely invisible once the editor closes.
-        private void CreateGroup(Panel layoutPanel, TabData tabData)
+        internal static bool RectOverlapsAnyGroupOrItem(int x, int y, int w, int h, List<TileGroup> groups, List<ShortcutItem> items)
+        {
+            if (groups != null)
+            {
+                foreach (var og in groups)
+                {
+                    if (og == null) continue;
+                    if (x < og.X + Math.Max(1, og.W) && x + w > og.X &&
+                        y < og.Y + Math.Max(1, og.H) && y + h > og.Y)
+                        return true;
+                }
+            }
+            if (items != null)
+            {
+                foreach (var it in items)
+                {
+                    if (it == null || it.GridX < 0 || it.GridY < 0) continue;
+                    int sz = it.Size > 0 && it.Size <= 6 ? it.Size : 1;
+                    if (x < it.GridX + sz && x + w > it.GridX &&
+                        y < it.GridY + sz && y + h > it.GridY)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        internal static Point ComputeNewGroupOrigin(int preferX, int preferY, int w, int h,
+            List<TileGroup> groups, List<ShortcutItem> items, int cols, int maxRows)
+        {
+            int c = Math.Max(1, cols);
+            int gw = Math.Max(1, Math.Min(w, c));
+            int gh = Math.Max(1, h);
+            int px = Math.Max(0, Math.Min(preferX, c - gw));
+            int maxStartY = Math.Max(1, maxRows - gh);
+            int py = Math.Max(1, Math.Min(preferY, maxStartY));
+            if (!RectOverlapsAnyGroupOrItem(px, py, gw, gh, groups, items))
+                return new Point(px, py);
+
+            int bestX = -1, bestY = -1;
+            int bestDist = int.MaxValue;
+            for (int y = 1; y <= maxStartY; y++)
+            {
+                int dy = y - py;
+                for (int x = 0; x <= c - gw; x++)
+                {
+                    if (RectOverlapsAnyGroupOrItem(x, y, gw, gh, groups, items)) continue;
+                    int dx = x - px;
+                    int d = dx * dx + dy * dy;
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        bestX = x;
+                        bestY = y;
+                    }
+                }
+            }
+            if (bestX >= 0) return new Point(bestX, bestY);
+            return new Point(px, Math.Max(1, ComputeContentBottomRow(groups, items)));
+        }
+
+        // Creates an auto-sized group (8 x 3 cells by default) near the cursor
+        // (falling back to the nearest free slot or bottom) and opens the inline
+        // name editor on it right away.
+        private void CreateGroup(Panel layoutPanel, TabData tabData, Point clickPt)
         {
             try
             {
                 if (!tabData.IsGridLayout) return;
                 var groups = tabData.EnsureGroups();
                 int cols = Math.Max(1, settings.GridColumns);
+                int visRows = Math.Max(1, settings.GridRows);
                 int totalRows = TotalGridRows;
-                int y = 1; // row 0 would clip the header line above the group
-                foreach (var g in groups) y = Math.Max(y, g.Y + g.H);
+                int gw = Math.Min(8, cols);
+                int gh = 3;
+                int cellW = Math.Max(1, layoutPanel.ClientSize.Width / cols);
+                int cellH = Math.Max(1, layoutPanel.ClientSize.Height / visRows);
+                var scroll = layoutPanel.AutoScrollPosition;
+                int prefCol = (clickPt.X - scroll.X) / cellW;
+                int prefRow = (clickPt.Y - scroll.Y) / cellH;
+                Point origin = ComputeNewGroupOrigin(prefCol, prefRow, gw, gh, groups, tabData.Items, cols, totalRows);
                 int defAlpha = !string.IsNullOrEmpty(settings.GroupDefaultBgColor)
                     ? AuraAlphaOf(Math.Max(0, Math.Min(100, settings.GroupDefaultBgTransparency)))
                     : 0;
                 var grp = new TileGroup
                 {
-                    X = 0,
-                    Y = Math.Min(y, Math.Max(1, totalRows - 3)),
-                    W = Math.Min(8, cols),
-                    H = 3,
+                    X = origin.X,
+                    Y = origin.Y,
+                    W = gw,
+                    H = gh,
                     BgColor = settings.GroupDefaultBgColor ?? "",
                     BgAlpha = defAlpha,
                     BorderWidth = Math.Max(0, Math.Min(12, settings.GroupDefaultBorderWidth)),
@@ -10634,7 +10704,8 @@ namespace WinPanel
                 {
                     // Left open on another virtual desktop: activating it as is
                     // would drag the view back there - re-home it first.
-                    MoveToCurrentDesktop(miniExplorer.Handle);
+                    if (settings != null && settings.MoveToCurrentDesktopOnShow)
+                        MoveToCurrentDesktop(miniExplorer.Handle);
                     miniExplorer.Activate();
                 }
                 // A folder always opens as a new tab of the existing window.
@@ -11272,49 +11343,34 @@ namespace WinPanel
 
         // Places a moved group at its existing spot if it fits cleanly inside
         // cols/maxRows without overlapping any existing group or item; otherwise
-        // pushes the entire group intact below ALL existing groups and items
-        // (never clamps it back upward onto existing tiles).
+        // searches from top (row 1) downward across ALL columns for the highest
+        // open slot (preferring X closest to grp.X on ties), falling back to the
+        // bottom row below ALL existing groups and items.
         internal static Point ComputeMovedGroupOrigin(TileGroup grp, List<TileGroup> targetGroups, List<ShortcutItem> targetItems, int cols, int maxRows)
         {
             int c = Math.Max(1, cols);
             int w = Math.Max(1, Math.Min(grp.W, c));
             int h = Math.Max(1, grp.H);
-            int x = Math.Max(0, Math.Min(grp.X, c - w));
-            int y = Math.Max(1, grp.Y);
-            bool fitsInPlace = (maxRows >= int.MaxValue || y + h <= maxRows);
-            if (fitsInPlace && targetGroups != null)
+            int px = Math.Max(0, Math.Min(grp.X, c - w));
+            int py = Math.Max(1, grp.Y);
+            if ((maxRows >= int.MaxValue || py + h <= maxRows) &&
+                !RectOverlapsAnyGroupOrItem(px, py, w, h, targetGroups, targetItems))
+                return new Point(px, py);
+
+            int bottomY = Math.Max(1, ComputeContentBottomRow(targetGroups, targetItems));
+            for (int y = 1; y < bottomY; y++)
             {
-                foreach (var og in targetGroups)
+                int bestX = -1;
+                int bestDx = int.MaxValue;
+                for (int x = 0; x <= c - w; x++)
                 {
-                    if (og == null) continue;
-                    if (x < og.X + Math.Max(1, og.W) && x + w > og.X &&
-                        y < og.Y + Math.Max(1, og.H) && y + h > og.Y)
-                    {
-                        fitsInPlace = false;
-                        break;
-                    }
+                    if (RectOverlapsAnyGroupOrItem(x, y, w, h, targetGroups, targetItems)) continue;
+                    int dx = Math.Abs(x - px);
+                    if (dx < bestDx) { bestDx = dx; bestX = x; }
                 }
+                if (bestX >= 0) return new Point(bestX, y);
             }
-            if (fitsInPlace && targetItems != null)
-            {
-                foreach (var it in targetItems)
-                {
-                    if (it == null || it.GridX < 0 || it.GridY < 0) continue;
-                    int sz = it.Size > 0 && it.Size <= 6 ? it.Size : 1;
-                    if (x < it.GridX + sz && x + w > it.GridX &&
-                        y < it.GridY + sz && y + h > it.GridY)
-                    {
-                        fitsInPlace = false;
-                        break;
-                    }
-                }
-            }
-            if (!fitsInPlace)
-            {
-                int bottomY = ComputeContentBottomRow(targetGroups, targetItems);
-                return new Point(x, Math.Max(1, bottomY));
-            }
-            return new Point(x, y);
+            return new Point(px, bottomY);
         }
 
         internal void MoveGroupToTab(TabData fromTab, TabData toTab, TileGroup grp)
@@ -15198,7 +15254,7 @@ namespace WinPanel
                 Width = 75,
                 Minimum = 0,
                 Maximum = 12,
-                Value = grp != null ? Math.Max(0, Math.Min(12, grp.BorderWidth)) : 0,
+                Value = grp != null ? Math.Max(0, Math.Min(12, grp.BorderWidth)) : 2,
                 BackColor = panel,
                 ForeColor = txt,
                 BorderStyle = BorderStyle.FixedSingle
@@ -15500,9 +15556,10 @@ namespace WinPanel
                 dlg.ShowDialog(owner);
                 if (dlg.resetRequested)
                 {
+                    Settings cfg = MainForm.CurrentSettings;
                     grp.BgColor = "";
                     grp.BgAlpha = 0;
-                    grp.BorderWidth = 0;
+                    grp.BorderWidth = cfg != null ? Math.Max(0, Math.Min(12, cfg.GroupDefaultBorderWidth)) : 2;
                     grp.CornerRadius = 0;
                     grp.KeepTileBg = false;
                     grp.FontName = "";

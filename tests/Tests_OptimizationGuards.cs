@@ -1672,7 +1672,8 @@ namespace WinPanel.Tests
 
             var existing = new List<TileGroup> { new TileGroup { X = 0, Y = 1, W = 8, H = 4 } };
             Point pOverlap = MainForm.ComputeMovedGroupOrigin(grp, existing, 16);
-            Runner.CheckEq("MoveGroup overlap shifts Y below existing", "5", pOverlap.Y.ToString());
+            Runner.CheckEq("MoveGroup overlap finds highest open slot on right X", "8", pOverlap.X.ToString());
+            Runner.CheckEq("MoveGroup overlap finds highest open slot Y", "1", pOverlap.Y.ToString());
 
             var grpRight = new TileGroup { X = 14, Y = 2, W = 6, H = 3 };
             Point pClamp = MainForm.ComputeMovedGroupOrigin(grpRight, new List<TileGroup>(), 16);
@@ -1680,11 +1681,33 @@ namespace WinPanel.Tests
 
             var looseItems = new List<ShortcutItem> { new ShortcutItem { GridX = 3, GridY = 2, Size = 2 } };
             Point pLoose = MainForm.ComputeMovedGroupOrigin(grp, new List<TileGroup>(), looseItems, 16, 20);
-            Runner.CheckEq("MoveGroup avoids loose item overlap", "4", pLoose.Y.ToString());
+            Runner.CheckEq("MoveGroup avoids loose item by shifting right at Y=1", "5", pLoose.X.ToString());
+            Runner.CheckEq("MoveGroup avoids loose item stays high at Y=1", "1", pLoose.Y.ToString());
 
             var tallGroups = new List<TileGroup> { new TileGroup { X = 0, Y = 1, W = 8, H = 18 } };
-            Point pRowCap = MainForm.ComputeMovedGroupOrigin(grp, tallGroups, null, 16, 20);
-            Runner.CheckEq("MoveGroup pushes below tall group instead of overlapping", "19", pRowCap.Y.ToString());
+            Point pTallOpenRight = MainForm.ComputeMovedGroupOrigin(grp, tallGroups, null, 16, 20);
+            Runner.CheckEq("MoveGroup uses open right column above bottom X", "8", pTallOpenRight.X.ToString());
+            Runner.CheckEq("MoveGroup uses open right column above bottom Y", "1", pTallOpenRight.Y.ToString());
+
+            var fullWidthTall = new List<TileGroup>
+            {
+                new TileGroup { X = 0, Y = 1, W = 8, H = 18 },
+                new TileGroup { X = 8, Y = 1, W = 8, H = 18 }
+            };
+            Point pRowCap = MainForm.ComputeMovedGroupOrigin(grp, fullWidthTall, null, 16, 20);
+            Runner.CheckEq("MoveGroup pushes below full-width groups instead of overlapping", "19", pRowCap.Y.ToString());
+
+            // CreateGroup near cursor
+            Point pNewAtCursor = MainForm.ComputeNewGroupOrigin(6, 5, 8, 3, existing, null, 16, 16);
+            Runner.CheckEq("NewGroup places directly at free cursor X", "6", pNewAtCursor.X.ToString());
+            Runner.CheckEq("NewGroup places directly at free cursor Y", "5", pNewAtCursor.Y.ToString());
+            Point pNewFallback = MainForm.ComputeNewGroupOrigin(1, 2, 8, 3, existing, null, 16, 16);
+            Runner.CheckEq("NewGroup picks nearest free slot avoiding overlap", "1", pNewFallback.X.ToString());
+            Runner.CheckEq("NewGroup nearest free slot Y=5", "5", pNewFallback.Y.ToString());
+
+            // Default border width = 2px
+            Runner.CheckEq("TileGroup default BorderWidth is 2", "2", new TileGroup().BorderWidth.ToString());
+            Runner.CheckEq("Settings GroupDefaultBorderWidth is 2", "2", new Settings().GroupDefaultBorderWidth.ToString());
 
             // ContentBottomRow: empty = 1, groups + items max
             Runner.CheckEq("ContentBottomRow empty returns 1", "1", MainForm.ComputeContentBottomRow(null, null).ToString());

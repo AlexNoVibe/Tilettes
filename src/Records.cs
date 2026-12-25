@@ -71,6 +71,7 @@ namespace WinPanel
             Name = "";
             W = 8;
             H = 3;
+            BorderWidth = 2;
         }
     }
 
