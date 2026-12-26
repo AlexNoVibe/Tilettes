@@ -1,5 +1,31 @@
 # Changelog
 
+## v1.5.0 - 2026-12-26
+
+- **Major performance, memory & disk I/O optimization (Stages 1–4 + CPU/MEM/Disk pass)**:
+  - Fixed GDI/COM/HRGN leaks across controls, icons, and shell helpers (`GdiRegion` helper, ref-counted shared bitmaps with LRU byte budgets: 12 MB icon cache / 6 MB media thumb cache, idle cache trimming when hidden in tray, lazy tab rendering capped to 3 cached tabs).
+  - Reduced disk I/O and CPU churn: in-memory `iconcache\` file index, debounced atomic XML/settings/history saves, skipping Deflate in `ZipWriter` for already-compressed media/archives, cached group layouts/brushes/pens guarded by `GroupLayoutVersion`, zero-allocation buffer reuse in pixel scanners, hex lookup table for cache keys, `HashSet` media extension checks, and skipping virtual tile paths during rebuilds.
+  - Restored crisp `HighQualityBicubic` icon scaling at rest (with `Bilinear` only during active drags) and large folder child icons; changed failed icon retry schedule to **1 min / 15 min**.
+- **Shortcut chain dialog & "Open containing folder" mode**:
+  - Added **Open containing folder** mode setting in **Settings → Folders** (`Tile file in ico\`, `Source shortcut (skip ico\)` [default], `Final target file`).
+  - Added **Shortcut chain...** menu item (4th from end on tiles, folders, and popup tiles) with a COM-free MS-SHLLINK parser (including `HasLinkTargetIDList`, `LinkInfo` Unicode/ANSI + suffix, and launch arguments). Clicking any row closes the dialog and reveals that location in Explorer; hovering shows full path and full arguments.
+- **Groups & tab moves**:
+  - Added **Move group to tab** submenu for groups; moved groups pick the highest free slot across all columns (or move cleanly below existing content without overlapping), and scroll range extends automatically over overflow content.
+  - **Create Group** places new groups near the clicked cursor position (falling back to nearest free cell).
+  - **Move to tab** for shortcuts preserves original `(GridX, GridY)` if all fit cleanly (avoiding existing items and groups, including empty groups); otherwise packs them below existing content.
+  - Default group border width set to **2 px** across `Settings`, `TileGroup`, and `GroupStyleDialog` reset.
+- **Popup folder width & Search fonts**:
+  - Added global **Popup width (cols)** setting (`1..12`, default `4`) in **Settings → Folders**.
+  - Split **Search fonts** into its own section in **Settings** with size (`6..24`), color, and font family for both search box and results list; fixed search row height calculation so the search field never overlaps the top of the icon grid.
+- **Reliability & Windows fixes**:
+  - Raised the taskbar (`Shell_TrayWnd` / `Shell_SecondaryTrayWnd` on the matching monitor, respecting auto-hide) when summoning Tilettes over a borderless fullscreen window via **Win**.
+  - Fixed **Win** key handling while `SettingsForm` or `ShortcutChainDialog` is open (without disrupting hotkey capture or native Win32 common dialogs).
+  - Rejected blank, faint-shadow, speck-only, and flat white/black folder previews/icons with automatic disk-cache cleanup and guaranteed fallback to the standard folder icon.
+  - Guarded `MoveToCurrentDesktop` in Mini Explorer reopen paths behind `MoveToCurrentDesktopOnShow`; fixed `E_NOINTERFACE` spam, `ApplicationActivationManager` caching, `ArgumentException` on search list font creation, search clearing on last-tab show, and drag focus-loss clamping.
+- **Tests**: expanded the automated test suite to **976 checks** (x64 & x86, including golden optimization guards, integration tests, UI layout checks, and static handle checks).
+
+**Full Changelog**: https://github.com/AlexNoVibe/Tilettes/compare/v1.4.2...v1.5.0
+
 ## v1.4.2 - 2026-12-23
 
 - **Non-elevated Mini Explorer console & external console presets**: when Tilettes runs as Administrator, Mini Explorer's embedded shell now runs through a non-elevated `--console-host` helper via named pipes (`CreateProcessWithTokenW`), and external consoles launched on `Ctrl+click` (LMB/RMB) or Mini Explorer's **New window** button also launch without admin rights. Added presets in Settings (**Folders**) for **Mini Explorer**, **CMD**, **PowerShell**, **Windows Terminal**, **Total Commander**, and **Custom console...** with customizable `.exe` path, folder arguments (`%1`), inline existence status, and validation on Save.
