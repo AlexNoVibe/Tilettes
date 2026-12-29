@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.5.1 - 2026-12-29
+
+- **Copy items & groups to another tab**:
+  - Added **Copy to tab** submenu for individual tiles (including native and fallback context menus), folders, and multi-selection, keeping originals untouched on the source tab.
+  - Added **Copy group to tab** submenu for groups, cloning the group with its styling and member tiles shifted into the best free slot on the target tab.
+  - Added recursive `ShortcutItem.Clone()` and `TileGroup.Clone()` helpers; unified move/copy logic to avoid duplicating placement code.
+  - Added translations for the new menu items across all supported languages (EN, RU, DE, ES, FR, IT, JA, PL, PT, ZH).
+- **Group deletion confirmation dialog**:
+  - Deleting a group now opens a themed 3-option confirmation dialog: **Delete group only** (default, keeps shortcuts on the grid), **Delete with shortcuts** (removes the group and tiles inside its bounds), and **Cancel**.
+  - Added translations across all supported languages and proper `using` disposal for dialog fonts.
+- **Tests**: expanded the automated test suite to **1028 checks** (x64 & x86).
+
+**Full Changelog**: https://github.com/AlexNoVibe/Tilettes/compare/v1.5.0...v1.5.1
+
 ## v1.5.0 - 2026-12-26
 
 - **Major performance, memory & disk I/O optimization (Stages 1–4 + CPU/MEM/Disk pass)**:
