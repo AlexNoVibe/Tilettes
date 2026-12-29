@@ -152,6 +152,8 @@ namespace WinPanel
             { "More", "その他" },
             { "Move down", "下へ" },
             { "Move out of folder", "フォルダーから出す" },
+            { "Copy group to tab", "グループをタブへコピー" },
+            { "Copy to tab", "タブへコピー" },
             { "Move to tab", "タブへ移動" },
             { "Move up", "上へ" },
             { "New Name", "新しい名前" },

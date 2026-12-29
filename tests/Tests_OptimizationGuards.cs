@@ -45,6 +45,7 @@ namespace WinPanel.Tests
             if (Runner.Group(filter, "TestMovedGroupOriginAndPopupColumns", TestMovedGroupOriginAndPopupColumns)) ran++;
             if (Runner.Group(filter, "TestIsWindowCoveringMonitor", TestIsWindowCoveringMonitor)) ran++;
             if (Runner.Group(filter, "TestSearchFontsAndPopupColsSettingsRoundTrip", TestSearchFontsAndPopupColsSettingsRoundTrip)) ran++;
+            if (Runner.Group(filter, "TestCopyItemsAndGroupToTab", TestCopyItemsAndGroupToTab)) ran++;
             return ran;
         }
 
@@ -1813,6 +1814,142 @@ namespace WinPanel.Tests
             }
             finally
             {
+                try { Directory.Delete(tmp, true); } catch { }
+            }
+        }
+
+        private static void TestCopyItemsAndGroupToTab()
+        {
+            // 1) ShortcutItem.Clone deep copies fields and nested children independently
+            var child = new ShortcutItem { Name = "Child", Path = @"C:\child.exe", GridX = 1, GridY = 2, Size = 1, ShortDescription = "desc" };
+            var orig = new ShortcutItem
+            {
+                Name = "Orig",
+                Path = @"C:\orig.exe",
+                X = 15,
+                Y = 25,
+                GridX = 2,
+                GridY = 1,
+                Size = 2,
+                IsFolder = true,
+                CustomIconPath = @"C:\icon.ico",
+                ShortDescription = "note",
+                Src = "file:orig",
+                IsUwp = true,
+                AuraColor = "FF00AA",
+                AuraAlpha = 180,
+                Children = new List<ShortcutItem> { child }
+            };
+            var clone = orig.Clone();
+            Runner.Check("ShortcutItem clone is distinct instance", !ReferenceEquals(orig, clone), "");
+            Runner.Check("ShortcutItem clone child is distinct instance", !ReferenceEquals(orig.Children[0], clone.Children[0]), "");
+            clone.Name = "Changed";
+            clone.Children[0].Name = "ChildChanged";
+            Runner.CheckEq("Original item name untouched", "Orig", orig.Name);
+            Runner.CheckEq("Original child name untouched", "Child", orig.Children[0].Name);
+            Runner.CheckEq("Cloned AuraColor preserved", "FF00AA", clone.AuraColor);
+            Runner.CheckEq("Cloned AuraAlpha preserved", "180", clone.AuraAlpha.ToString());
+            Runner.CheckEq("Cloned IsUwp preserved", "True", clone.IsUwp.ToString());
+            Runner.CheckEq("Cloned CustomIconPath preserved", @"C:\icon.ico", clone.CustomIconPath);
+
+            // 2) TileGroup.Clone copies all style and layout fields independently
+            var gOrig = new TileGroup
+            {
+                Name = "Tools",
+                X = 1, Y = 2, W = 6, H = 3,
+                FixedW = 6, FixedH = 3,
+                BgColor = "112233", BgAlpha = 120,
+                BorderWidth = 3, CornerRadius = 8,
+                KeepTileBg = true,
+                FontName = "Segoe UI", FontSize = 11,
+                FontStyle = "Bold", FontAlign = "Center", FontColor = "FFFFFF"
+            };
+            var gClone = gOrig.Clone();
+            Runner.Check("TileGroup clone is distinct instance", !ReferenceEquals(gOrig, gClone), "");
+            gClone.Name = "Other";
+            gClone.X = 5;
+            Runner.CheckEq("Original group name untouched", "Tools", gOrig.Name);
+            Runner.CheckEq("Original group X untouched", "1", gOrig.X.ToString());
+            Runner.CheckEq("Cloned group KeepTileBg preserved", "True", gClone.KeepTileBg.ToString());
+            Runner.CheckEq("Cloned group BorderWidth preserved", "3", gClone.BorderWidth.ToString());
+            Runner.CheckEq("Cloned group FontColor preserved", "FFFFFF", gClone.FontColor);
+
+            // 3) CopyItemsToTab keeps original on fromTab and places independent clone on toTab
+            string tmp = Path.Combine(Path.GetTempPath(), "tilettes_copy_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmp);
+            string prevLog = AppLog.OverridePath;
+            AppLog.OverridePath = Path.Combine(tmp, "test.log");
+            try
+            {
+                var mf = (MainForm)FormatterServices.GetUninitializedObject(typeof(MainForm));
+                var st = new Settings { GridColumns = 8, GridRows = 8, GridExtraRows = 0 };
+                var fromTab = new TabData { Name = "From", IsGridLayout = true };
+                var toTab = new TabData { Name = "To", IsGridLayout = true };
+                var freeTab = new TabData { Name = "Free", IsGridLayout = false };
+                var rec = new Records();
+                rec.Tabs.Add(fromTab);
+                rec.Tabs.Add(toTab);
+                rec.Tabs.Add(freeTab);
+
+                var itemA = new ShortcutItem { Name = "AppA", Path = @"C:\a.exe", GridX = 0, GridY = 1, Size = 2, X = -1, Y = -1 };
+                fromTab.Items.Add(itemA);
+                var blocker = new ShortcutItem { Name = "Blocker", Path = @"C:\b.exe", GridX = 0, GridY = 1, Size = 2 };
+                toTab.Items.Add(blocker);
+
+                var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                typeof(MainForm).GetField("settings", flags).SetValue(mf, st);
+                typeof(MainForm).GetField("records", flags).SetValue(mf, rec);
+                typeof(MainForm).GetField("recordsPath", flags).SetValue(mf, Path.Combine(tmp, "records.xml"));
+                typeof(MainForm).GetField("multiSelection", flags).SetValue(mf, new List<ShortcutItem> { itemA });
+                var nav = new Dictionary<TabData, Stack<ShortcutItem>>();
+                nav[fromTab] = new Stack<ShortcutItem>();
+                nav[toTab] = new Stack<ShortcutItem>();
+                nav[freeTab] = new Stack<ShortcutItem>();
+                typeof(MainForm).GetField("tabNavigations", flags).SetValue(mf, nav);
+
+                mf.CopyItemsToTab(new List<ShortcutItem> { itemA }, fromTab, toTab);
+                Runner.CheckEq("CopyItems leaves original on fromTab", "1", fromTab.Items.Count.ToString());
+                Runner.CheckEq("CopyItems adds clone to toTab", "2", toTab.Items.Count.ToString());
+                Runner.Check("CopyItems adds distinct instance", !ReferenceEquals(fromTab.Items[0], toTab.Items[1]), "");
+                Runner.CheckEq("CopyItems avoids blocker on toTab (packed below)", "3", toTab.Items[1].GridY.ToString());
+                Runner.CheckEq("CopyItems keeps original GridY on fromTab", "1", fromTab.Items[0].GridY.ToString());
+
+                // Free-layout target keeps original untouched and defaults negative coords to 30
+                mf.CopyItemsToTab(new List<ShortcutItem> { itemA }, fromTab, freeTab);
+                Runner.CheckEq("CopyItems to free tab leaves fromTab", "1", fromTab.Items.Count.ToString());
+                Runner.CheckEq("CopyItems to free tab adds item", "1", freeTab.Items.Count.ToString());
+                Runner.CheckEq("CopyItems to free tab sets default X", "30", freeTab.Items[0].X.ToString());
+                Runner.CheckEq("CopyItems to free tab sets default Y", "30", freeTab.Items[0].Y.ToString());
+
+                // 4) CopyGroupToTab keeps group + members on fromTab and places shifted clones on toTab
+                var grp = new TileGroup { Name = "G1", X = 0, Y = 1, W = 4, H = 3 };
+                fromTab.EnsureGroups().Add(grp);
+                var gMember = new ShortcutItem { Name = "M1", Path = @"C:\m1.exe", GridX = 1, GridY = 2, Size = 1 };
+                fromTab.Items.Add(gMember);
+
+                mf.CopyGroupToTab(fromTab, toTab, grp);
+                Runner.CheckEq("CopyGroup leaves group on fromTab", "1", fromTab.Groups.Count.ToString());
+                Runner.CheckEq("CopyGroup leaves members on fromTab", "2", fromTab.Items.Count.ToString());
+                Runner.CheckEq("CopyGroup adds group clone to toTab", "1", toTab.Groups.Count.ToString());
+                Runner.Check("CopyGroup group is distinct instance", !ReferenceEquals(grp, toTab.Groups[0]), "");
+                var copiedGroup = toTab.Groups[0];
+                Runner.CheckEq("CopyGroup shifts group to highest open slot X", "2", copiedGroup.X.ToString());
+                Runner.CheckEq("CopyGroup shifts group to highest open slot Y", "1", copiedGroup.Y.ToString());
+                var copiedMember = toTab.Items[toTab.Items.Count - 1];
+                Runner.Check("CopyGroup member is distinct instance", !ReferenceEquals(gMember, copiedMember), "");
+                Runner.CheckEq("CopyGroup preserves member X offset", (copiedGroup.X + 1).ToString(), copiedMember.GridX.ToString());
+                Runner.CheckEq("CopyGroup preserves member Y offset", (copiedGroup.Y + 1).ToString(), copiedMember.GridY.ToString());
+                Runner.CheckEq("CopyGroup leaves original member Y untouched", "2", gMember.GridY.ToString());
+
+                // 5) MoveGroupToTab still removes group + members from fromTab
+                mf.MoveGroupToTab(fromTab, toTab, grp);
+                Runner.CheckEq("MoveGroup removes group from fromTab", "0", fromTab.Groups.Count.ToString());
+                Runner.CheckEq("MoveGroup removes members from fromTab", "0", fromTab.Items.Count.ToString());
+                Runner.CheckEq("MoveGroup adds second group to toTab", "2", toTab.Groups.Count.ToString());
+            }
+            finally
+            {
+                AppLog.OverridePath = prevLog;
                 try { Directory.Delete(tmp, true); } catch { }
             }
         }

@@ -152,6 +152,8 @@ namespace WinPanel
             { "More", "Więcej" },
             { "Move down", "W dół" },
             { "Move out of folder", "Wyjmij z folderu" },
+            { "Copy group to tab", "Kopiuj grupę na kartę" },
+            { "Copy to tab", "Kopiuj na kartę" },
             { "Move to tab", "Przenieś na kartę" },
             { "Move up", "W górę" },
             { "New Name", "Nowa nazwa" },

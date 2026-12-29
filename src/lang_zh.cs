@@ -152,6 +152,8 @@ namespace WinPanel
             { "More", "更多" },
             { "Move down", "下移" },
             { "Move out of folder", "移出文件夹" },
+            { "Copy group to tab", "复制分组到标签页" },
+            { "Copy to tab", "复制到标签页" },
             { "Move to tab", "移动到标签页" },
             { "Move up", "上移" },
             { "New Name", "新名称" },

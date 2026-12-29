@@ -8986,6 +8986,7 @@ namespace WinPanel
                             },
                             DeleteAction = () => DeleteTileGroup(layoutPanel, tabData, grp),
                             FillMoveToTab = menuItem => FillMoveGroupToTabMenu(menuItem, tabData, grp),
+                            FillCopyToTab = menuItem => FillCopyGroupToTabMenu(menuItem, tabData, grp),
                             InEditMode = () => editState == 2
                         };
                         surface.Build();
@@ -10159,6 +10160,8 @@ namespace WinPanel
                                 fMenu.MenuItems.Add(Loc.S("Remove"), (s2, e2) => RemoveItem(panel, tile, item, tabData));
                                 var fMoveMenu = fMenu.MenuItems.Add(Loc.S("Move to tab", "Переместить на вкладку"));
                                 FillMoveToTabMenu(fMoveMenu, panel, tabData, new List<ShortcutItem> { item });
+                                var fCopyMenu = fMenu.MenuItems.Add(Loc.S("Copy to tab", "Копировать на вкладку"));
+                                FillCopyToTabMenu(fCopyMenu, panel, tabData, new List<ShortcutItem> { item });
                             }
                             else if (!string.IsNullOrEmpty(item.Path))
                             {
@@ -10204,6 +10207,12 @@ namespace WinPanel
                                     var target = OtherTabByIndex(tabData, i);
                                     if (target != null)
                                         MoveItemsToTab(new List<ShortcutItem> { item }, tabData, target);
+                                },
+                                i =>
+                                {
+                                    var target = OtherTabByIndex(tabData, i);
+                                    if (target != null)
+                                        CopyItemsToTab(new List<ShortcutItem> { item }, tabData, target);
                                 });
                         }
                     }
@@ -11295,35 +11304,59 @@ namespace WinPanel
         // into `toTab` (grid placement, save, UI rebuild).
         internal void MoveItemsToTab(List<ShortcutItem> items, TabData fromTab, TabData toTab)
         {
+            TransferItemsToTab(items, fromTab, toTab, false);
+        }
+
+        // Copies one or several items from the current visible list of `fromTab`
+        // into `toTab`, leaving the originals untouched on `fromTab`.
+        internal void CopyItemsToTab(List<ShortcutItem> items, TabData fromTab, TabData toTab)
+        {
+            TransferItemsToTab(items, fromTab, toTab, true);
+        }
+
+        private void TransferItemsToTab(List<ShortcutItem> items, TabData fromTab, TabData toTab, bool copy)
+        {
             try
             {
                 if (items == null || items.Count == 0 || toTab == null || ReferenceEquals(fromTab, toTab)) return;
                 var fromList = GetCurrentItems(fromTab);
-                var moving = new List<ShortcutItem>();
+                var moving = new List<ShortcutItem>(items.Count);
                 foreach (var it in items)
                 {
                     if (it != null) moving.Add(it);
                 }
                 if (moving.Count == 0) return;
-                foreach (var it in moving) fromList.Remove(it);
+
+                if (!copy)
+                {
+                    foreach (var it in moving) fromList.Remove(it);
+                }
                 if (toTab.Items == null) toTab.Items = new List<ShortcutItem>();
+
+                List<ShortcutItem> placed = moving;
+                if (copy)
+                {
+                    placed = new List<ShortcutItem>(moving.Count);
+                    for (int i = 0; i < moving.Count; i++) placed.Add(moving[i].Clone());
+                }
 
                 if (toTab.IsGridLayout)
                 {
                     int cols = Math.Max(1, settings.GridColumns);
                     int rows = TotalGridRows;
-                    List<Point> positions = ComputeMovedItemsPositions(moving, toTab.Items, toTab.Groups, cols, rows);
-                    for (int i = 0; i < moving.Count; i++)
+                    List<Point> positions = ComputeMovedItemsPositions(placed, toTab.Items, toTab.Groups, cols, rows);
+                    for (int i = 0; i < placed.Count; i++)
                     {
-                        moving[i].GridX = positions[i].X;
-                        moving[i].GridY = positions[i].Y;
-                        toTab.Items.Add(moving[i]);
+                        placed[i].GridX = positions[i].X;
+                        placed[i].GridY = positions[i].Y;
+                        toTab.Items.Add(placed[i]);
                     }
                 }
                 else
                 {
-                    foreach (var it in moving)
+                    for (int i = 0; i < placed.Count; i++)
                     {
+                        var it = placed[i];
                         it.X = it.X >= 0 ? it.X : 30;
                         it.Y = it.Y >= 0 ? it.Y : 30;
                         toTab.Items.Add(it);
@@ -11333,7 +11366,7 @@ namespace WinPanel
                 records.Save(recordsPath);
                 LoadTabs();
             }
-            catch (Exception ex) { AppLog.Write("MoveItemsToTab", ex); }
+            catch (Exception ex) { AppLog.Write(copy ? "CopyItemsToTab" : "MoveItemsToTab", ex); }
         }
 
         internal static Point ComputeMovedGroupOrigin(TileGroup grp, List<TileGroup> targetGroups, int cols)
@@ -11375,6 +11408,16 @@ namespace WinPanel
 
         internal void MoveGroupToTab(TabData fromTab, TabData toTab, TileGroup grp)
         {
+            TransferGroupToTab(fromTab, toTab, grp, false);
+        }
+
+        internal void CopyGroupToTab(TabData fromTab, TabData toTab, TileGroup grp)
+        {
+            TransferGroupToTab(fromTab, toTab, grp, true);
+        }
+
+        private void TransferGroupToTab(TabData fromTab, TabData toTab, TileGroup grp, bool copy)
+        {
             try
             {
                 if (grp == null || fromTab == null || toTab == null || ReferenceEquals(fromTab, toTab)) return;
@@ -11396,24 +11439,25 @@ namespace WinPanel
                         if (it != null && it.GridX >= oldX && it.GridX < oldX + oldW &&
                             it.GridY >= oldY && it.GridY < oldY + oldH)
                         {
-                            members.Add(it);
-                            fromTab.Items.RemoveAt(i);
+                            members.Add(copy ? it.Clone() : it);
+                            if (!copy) fromTab.Items.RemoveAt(i);
                         }
                     }
                 }
                 members.Reverse();
-                fromGroups.Remove(grp);
+                if (!copy) fromGroups.Remove(grp);
 
+                TileGroup targetGrp = copy ? grp.Clone() : grp;
                 var targetGroups = toTab.EnsureGroups();
                 if (toTab.Items == null) toTab.Items = new List<ShortcutItem>();
-                grp.W = Math.Max(1, Math.Min(oldW, cols));
-                if (grp.FixedW > cols) grp.FixedW = cols;
-                Point newOrigin = ComputeMovedGroupOrigin(grp, targetGroups, toTab.Items, cols, rows);
+                targetGrp.W = Math.Max(1, Math.Min(oldW, cols));
+                if (targetGrp.FixedW > cols) targetGrp.FixedW = cols;
+                Point newOrigin = ComputeMovedGroupOrigin(targetGrp, targetGroups, toTab.Items, cols, rows);
                 int dx = newOrigin.X - oldX;
                 int dy = newOrigin.Y - oldY;
-                grp.X = newOrigin.X;
-                grp.Y = newOrigin.Y;
-                targetGroups.Add(grp);
+                targetGrp.X = newOrigin.X;
+                targetGrp.Y = newOrigin.Y;
+                targetGroups.Add(targetGrp);
 
                 foreach (var it in members)
                 {
@@ -11430,10 +11474,20 @@ namespace WinPanel
                 records.Save(recordsPath);
                 LoadTabs();
             }
-            catch (Exception ex) { AppLog.Write("MoveGroupToTab", ex); }
+            catch (Exception ex) { AppLog.Write(copy ? "CopyGroupToTab" : "MoveGroupToTab", ex); }
         }
 
         private void FillMoveGroupToTabMenu(MenuItem parent, TabData fromTab, TileGroup grp)
+        {
+            FillGroupToTabMenu(parent, fromTab, grp, false);
+        }
+
+        private void FillCopyGroupToTabMenu(MenuItem parent, TabData fromTab, TileGroup grp)
+        {
+            FillGroupToTabMenu(parent, fromTab, grp, true);
+        }
+
+        private void FillGroupToTabMenu(MenuItem parent, TabData fromTab, TileGroup grp, bool copy)
         {
             try
             {
@@ -11441,7 +11495,7 @@ namespace WinPanel
                 {
                     if (ReferenceEquals(t, fromTab) || !t.IsGridLayout) continue;
                     var target = t;
-                    parent.MenuItems.Add(t.Name, (s2, e2) => MoveGroupToTab(fromTab, target, grp));
+                    parent.MenuItems.Add(t.Name, (s2, e2) => TransferGroupToTab(fromTab, target, grp, copy));
                 }
                 if (parent.MenuItems.Count == 0)
                 {
@@ -11455,6 +11509,17 @@ namespace WinPanel
         // Fills a WinForms submenu with the other tabs (for "Move to tab").
         private void FillMoveToTabMenu(MenuItem parent, Panel panel, TabData tabData, List<ShortcutItem> items)
         {
+            FillTransferToTabMenu(parent, tabData, items, false);
+        }
+
+        // Fills a WinForms submenu with the other tabs (for "Copy to tab").
+        private void FillCopyToTabMenu(MenuItem parent, Panel panel, TabData tabData, List<ShortcutItem> items)
+        {
+            FillTransferToTabMenu(parent, tabData, items, true);
+        }
+
+        private void FillTransferToTabMenu(MenuItem parent, TabData tabData, List<ShortcutItem> items, bool copy)
+        {
             try
             {
                 foreach (var t in records.Tabs)
@@ -11462,7 +11527,7 @@ namespace WinPanel
                     if (ReferenceEquals(t, tabData)) continue;
                     var target = t;
                     var cap = t.Name;
-                    parent.MenuItems.Add(cap, (s2, e2) => MoveItemsToTab(items, tabData, target));
+                    parent.MenuItems.Add(cap, (s2, e2) => TransferItemsToTab(items, tabData, target, copy));
                 }
                 if (parent.MenuItems.Count == 0)
                 {
@@ -11622,6 +11687,8 @@ namespace WinPanel
                 });
                 var moveTo = m.MenuItems.Add(Loc.S("Move to tab", "Переместить на вкладку"));
                 FillMoveToTabMenu(moveTo, panel, tabData, new List<ShortcutItem>(multiSelection));
+                var copyTo = m.MenuItems.Add(Loc.S("Copy to tab", "Копировать на вкладку"));
+                FillCopyToTabMenu(copyTo, panel, tabData, new List<ShortcutItem>(multiSelection));
                 // Reveal where the selection lives: one window per distinct
                 // folder, not one per tile (ten selected tiles from one
                 // directory would otherwise open ten Explorers). The folder is
@@ -12550,6 +12617,7 @@ namespace WinPanel
         public Action SaveAndRelayout; // save + tile reflow + panel invalidate
         public Action DeleteAction;
         public Action<MenuItem> FillMoveToTab;
+        public Action<MenuItem> FillCopyToTab;
         public Action OnAfterCreateName;
         // True while the panel is in the red multi-select edit state: group
         // reveal, rename, the size menu and the header drag exist only there.
@@ -13078,6 +13146,11 @@ namespace WinPanel
             {
                 var moveItem = m.MenuItems.Add(Loc.S("Move group to tab", "Переместить группу на вкладку"));
                 FillMoveToTab(moveItem);
+            }
+            if (FillCopyToTab != null)
+            {
+                var copyItem = m.MenuItems.Add(Loc.S("Copy group to tab", "Копировать группу на вкладку"));
+                FillCopyToTab(copyItem);
             }
             m.MenuItems.Add(new MenuItem(Loc.S("Delete group", "Удалить группу"), delegate
             {

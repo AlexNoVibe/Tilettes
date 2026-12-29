@@ -152,6 +152,8 @@ namespace WinPanel
             { "More", "Mais" },
             { "Move down", "Mover para baixo" },
             { "Move out of folder", "Mover para fora da pasta" },
+            { "Copy group to tab", "Copiar grupo para aba" },
+            { "Copy to tab", "Copiar para aba" },
             { "Move to tab", "Mover para aba" },
             { "Move up", "Mover para cima" },
             { "New Name", "Novo nome" },

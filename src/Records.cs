@@ -39,6 +39,37 @@ namespace WinPanel
             GridY = -1;
             Children = new List<ShortcutItem>();
         }
+
+        public ShortcutItem Clone()
+        {
+            var copy = new ShortcutItem
+            {
+                Path = this.Path,
+                Name = this.Name,
+                X = this.X,
+                Y = this.Y,
+                GridX = this.GridX,
+                GridY = this.GridY,
+                Size = this.Size,
+                IsFolder = this.IsFolder,
+                CustomIconPath = this.CustomIconPath,
+                ShortDescription = this.ShortDescription,
+                Src = this.Src,
+                IsUwp = this.IsUwp,
+                AuraColor = this.AuraColor,
+                AuraAlpha = this.AuraAlpha,
+                Children = new List<ShortcutItem>(this.Children != null ? this.Children.Count : 0)
+            };
+            if (this.Children != null)
+            {
+                for (int i = 0; i < this.Children.Count; i++)
+                {
+                    var child = this.Children[i];
+                    if (child != null) copy.Children.Add(child.Clone());
+                }
+            }
+            return copy;
+        }
     }
 
     // A named rectangular region on a grid tab that visually holds the tiles
@@ -72,6 +103,30 @@ namespace WinPanel
             W = 8;
             H = 3;
             BorderWidth = 2;
+        }
+
+        public TileGroup Clone()
+        {
+            return new TileGroup
+            {
+                Name = this.Name,
+                X = this.X,
+                Y = this.Y,
+                W = this.W,
+                H = this.H,
+                FixedW = this.FixedW,
+                FixedH = this.FixedH,
+                BgColor = this.BgColor,
+                BgAlpha = this.BgAlpha,
+                BorderWidth = this.BorderWidth,
+                CornerRadius = this.CornerRadius,
+                KeepTileBg = this.KeepTileBg,
+                FontName = this.FontName,
+                FontSize = this.FontSize,
+                FontStyle = this.FontStyle,
+                FontAlign = this.FontAlign,
+                FontColor = this.FontColor
+            };
         }
     }
 

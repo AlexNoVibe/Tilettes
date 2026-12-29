@@ -185,7 +185,7 @@ namespace WinPanel
             Action onRemove, Action onRename, Action onChangeIcon,
             string auraLabel, Action onAura,
             Action onSize5, Action onSize6,
-            string[] moveToTabs, Action<int> onMoveToTab)
+            string[] moveToTabs, Action<int> onMoveToTab, Action<int> onCopyToTab)
         {
             uint dummy;
             IntPtr pidl;
@@ -199,7 +199,7 @@ namespace WinPanel
                 ShowOwnMenuFallback(x, y, handle, editMode, descriptionLabel, onEditDescription,
                     canMoveOutOfFolder, onMoveOutOfFolder, onOpenContainingFolder, onOpenShortcutLocation, onOpenShortcutChain, onOpenMiniExplorer,
                     onSize1, onSize2, onSize3, onSize4, onSize5, onSize6,
-                    onRemove, onRename, onChangeIcon, auraLabel, onAura, moveToTabs, onMoveToTab);
+                    onRemove, onRename, onChangeIcon, auraLabel, onAura, moveToTabs, onMoveToTab, onCopyToTab);
                 return;
             }
 
@@ -271,22 +271,41 @@ namespace WinPanel
                                     InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 17, Loc.S("Shortcut chain...", "Стек цепочки ярлыка..."), marker);
                                 InsertCustomItem(hMenu, (uint)GetMenuItemCount(hMenu), customIdStart + 6, Loc.S("Remove from Panel"), marker);
 
-                                // "Move to tab": a submenu listing the other tabs.
-                                if (moveToTabs != null && moveToTabs.Length > 0 && onMoveToTab != null)
+                                // "Move to tab" and "Copy to tab": submenus listing the other tabs.
+                                if (moveToTabs != null && moveToTabs.Length > 0 && (onMoveToTab != null || onCopyToTab != null))
                                 {
-                                    IntPtr moveMenu = CreatePopupMenu();
-                                    for (int i = 0; i < moveToTabs.Length; i++)
-                                        InsertCustomItem(moveMenu, (uint)i, customIdStart + 100 + (uint)i, moveToTabs[i], marker);
+                                    if (onMoveToTab != null)
+                                    {
+                                        IntPtr moveMenu = CreatePopupMenu();
+                                        for (int i = 0; i < moveToTabs.Length; i++)
+                                            InsertCustomItem(moveMenu, (uint)i, customIdStart + 100 + (uint)i, moveToTabs[i], marker);
 
-                                    MENUITEMINFO moveItem = new MENUITEMINFO();
-                                    moveItem.cbSize = (uint)Marshal.SizeOf(typeof(MENUITEMINFO));
-                                    moveItem.fMask = MIIM_ID | MIIM_STRING | MIIM_FTYPE | MIIM_SUBMENU | MIIM_BITMAP;
-                                    moveItem.fType = MFT_STRING;
-                                    moveItem.wID = customIdStart + 12;
-                                    moveItem.dwTypeData = Loc.S("Move to tab", "Переместить на вкладку");
-                                    moveItem.hSubMenu = moveMenu;
-                                    moveItem.hbmpItem = marker;
-                                    InsertMenuItem(hMenu, (uint)GetMenuItemCount(hMenu), true, ref moveItem);
+                                        MENUITEMINFO moveItem = new MENUITEMINFO();
+                                        moveItem.cbSize = (uint)Marshal.SizeOf(typeof(MENUITEMINFO));
+                                        moveItem.fMask = MIIM_ID | MIIM_STRING | MIIM_FTYPE | MIIM_SUBMENU | MIIM_BITMAP;
+                                        moveItem.fType = MFT_STRING;
+                                        moveItem.wID = customIdStart + 12;
+                                        moveItem.dwTypeData = Loc.S("Move to tab", "Переместить на вкладку");
+                                        moveItem.hSubMenu = moveMenu;
+                                        moveItem.hbmpItem = marker;
+                                        InsertMenuItem(hMenu, (uint)GetMenuItemCount(hMenu), true, ref moveItem);
+                                    }
+                                    if (onCopyToTab != null)
+                                    {
+                                        IntPtr copyMenu = CreatePopupMenu();
+                                        for (int i = 0; i < moveToTabs.Length; i++)
+                                            InsertCustomItem(copyMenu, (uint)i, customIdStart + 200 + (uint)i, moveToTabs[i], marker);
+
+                                        MENUITEMINFO copyItem = new MENUITEMINFO();
+                                        copyItem.cbSize = (uint)Marshal.SizeOf(typeof(MENUITEMINFO));
+                                        copyItem.fMask = MIIM_ID | MIIM_STRING | MIIM_FTYPE | MIIM_SUBMENU | MIIM_BITMAP;
+                                        copyItem.fType = MFT_STRING;
+                                        copyItem.wID = customIdStart + 18;
+                                        copyItem.dwTypeData = Loc.S("Copy to tab", "Копировать на вкладку");
+                                        copyItem.hSubMenu = copyMenu;
+                                        copyItem.hbmpItem = marker;
+                                        InsertMenuItem(hMenu, (uint)GetMenuItemCount(hMenu), true, ref copyItem);
+                                    }
                                 }
                             }
 
@@ -368,6 +387,10 @@ namespace WinPanel
                             {
                                 if (onMoveToTab != null) onMoveToTab((int)(cmd - (customIdStart + 100)));
                             }
+                            else if (cmd >= customIdStart + 200 && cmd < customIdStart + 200 + 64)
+                            {
+                                if (onCopyToTab != null) onCopyToTab((int)(cmd - (customIdStart + 200)));
+                            }
                         }
                         finally
                         {
@@ -408,7 +431,7 @@ namespace WinPanel
             Action onSize5, Action onSize6,
             Action onRemove, Action onRename, Action onChangeIcon,
             string auraLabel, Action onAura,
-            string[] moveToTabs, Action<int> onMoveToTab)
+            string[] moveToTabs, Action<int> onMoveToTab, Action<int> onCopyToTab)
         {
             try
             {
@@ -449,6 +472,15 @@ namespace WinPanel
                         {
                             int idx = i;
                             moveTo.MenuItems.Add(moveToTabs[i], (s2, e2) => onMoveToTab(idx));
+                        }
+                    }
+                    if (moveToTabs != null && moveToTabs.Length > 0 && onCopyToTab != null)
+                    {
+                        var copyTo = m.MenuItems.Add(Loc.S("Copy to tab", "Копировать на вкладку"));
+                        for (int i = 0; i < moveToTabs.Length; i++)
+                        {
+                            int idx = i;
+                            copyTo.MenuItems.Add(moveToTabs[i], (s2, e2) => onCopyToTab(idx));
                         }
                     }
                 }
