@@ -9514,12 +9514,63 @@ namespace WinPanel
             catch (Exception ex) { AppLog.Write("CreateGroup", ex); }
         }
 
-        // Removes the group only; the tiles keep their grid cells untouched.
+        // Counts items whose top-left cell lies inside the group rect.
+        internal static int CountGroupMembers(TabData tabData, TileGroup grp)
+        {
+            if (tabData == null || grp == null || tabData.Items == null) return 0;
+            int gx = grp.X, gy = grp.Y;
+            int gw = Math.Max(1, grp.W), gh = Math.Max(1, grp.H);
+            int count = 0;
+            for (int i = 0; i < tabData.Items.Count; i++)
+            {
+                var it = tabData.Items[i];
+                if (it != null && it.GridX >= gx && it.GridX < gx + gw &&
+                    it.GridY >= gy && it.GridY < gy + gh)
+                {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        // Removes the group from tabData; when deleteItems is true, also removes
+        // all tiles whose top-left cell lies inside the group rect.
+        internal static int RemoveGroupFromTab(TabData tabData, TileGroup grp, bool deleteItems)
+        {
+            if (tabData == null || grp == null) return 0;
+            tabData.EnsureGroups().Remove(grp);
+            if (!deleteItems || tabData.Items == null) return 0;
+            int gx = grp.X, gy = grp.Y;
+            int gw = Math.Max(1, grp.W), gh = Math.Max(1, grp.H);
+            int removed = 0;
+            for (int i = tabData.Items.Count - 1; i >= 0; i--)
+            {
+                var it = tabData.Items[i];
+                if (it != null && it.GridX >= gx && it.GridX < gx + gw &&
+                    it.GridY >= gy && it.GridY < gy + gh)
+                {
+                    tabData.Items.RemoveAt(i);
+                    removed++;
+                }
+            }
+            return removed;
+        }
+
+        // Asks the user how to delete a group: group only (default),
+        // group with all shortcuts inside, or cancel.
         private void DeleteTileGroup(Panel layoutPanel, TabData tabData, TileGroup grp)
         {
             try
             {
-                tabData.EnsureGroups().Remove(grp);
+                if (tabData == null || grp == null) return;
+                int memberCount = CountGroupMembers(tabData, grp);
+                DialogResult choice = ConfirmDialog.ShowDeleteGroup(this, grp.Name, memberCount);
+                if (choice != DialogResult.Yes && choice != DialogResult.No) return;
+
+                bool deleteItems = (choice == DialogResult.No);
+                RemoveGroupFromTab(tabData, grp, deleteItems);
+                System.Threading.Interlocked.Increment(ref GroupLayoutVersion);
+                if (deleteItems) multiSelection.Clear();
                 records.Save(recordsPath);
                 RenderCurrentFolder(layoutPanel, tabData);
                 layoutPanel.Invalidate(true);
@@ -14489,6 +14540,142 @@ namespace WinPanel
             using (var dlg = new ConfirmDialog(title, message, danger, okText, true))
             {
                 return (owner != null ? dlg.ShowDialog(owner) : dlg.ShowDialog()) == DialogResult.OK;
+            }
+        }
+
+        // Three-button themed dialog for deleting a group:
+        // Yes (default) = delete group only, keep shortcuts;
+        // No            = delete group and shortcuts inside;
+        // Cancel        = do nothing.
+        public static DialogResult ShowDeleteGroup(IWin32Window owner, string groupName, int memberCount)
+        {
+            string title = Loc.S("Delete group", "Удалить группу");
+            string name = string.IsNullOrEmpty(groupName) ? Loc.S("Unnamed group", "Группа без названия") : groupName;
+            string message = memberCount > 0
+                ? string.Format(Loc.S("Delete group \"{0}\"? Shortcuts inside: {1}.", "Удалить группу «{0}»? Ярлыков внутри: {1}."), name, memberCount)
+                : string.Format(Loc.S("Delete group \"{0}\"?", "Удалить группу «{0}»?"), name);
+
+            string btnOnlyText = Loc.S("Delete group only", "Удалить только группу");
+            string btnWithItemsText = Loc.S("Delete with shortcuts", "Удалить с ярлыками");
+            string btnCancelText = Loc.S("Cancel", "Отмена");
+
+            using (var dlg = new Form())
+            {
+                Settings st = MainForm.CurrentSettings;
+                Color bg = UiPalette.Bg;
+                Color panel = UiPalette.Panel;
+                Color txt = UiPalette.Text;
+
+                dlg.FormBorderStyle = FormBorderStyle.None;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.ShowInTaskbar = false;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.BackColor = bg;
+                dlg.ForeColor = txt;
+                using (Font uiFont = st != null ? Settings.MakeFont(st.FontUiName, st.FontUiSize) : null)
+                using (Font titleFont = Settings.MakeFont(st != null ? st.FontUiName : "Segoe UI", (st != null ? st.FontUiSize : 9) + 1, System.Drawing.FontStyle.Bold))
+                {
+                    if (uiFont != null) dlg.Font = uiFont;
+                    int fh = dlg.Font.Height;
+                    int tfh = titleFont.Height;
+                    int btnH = fh + 12;
+                    int pad = 20;
+                    int gap = 8;
+
+                    int wOnly = Math.Max(110, TextRenderer.MeasureText(btnOnlyText, dlg.Font).Width + 24);
+                    int wWith = Math.Max(110, TextRenderer.MeasureText(btnWithItemsText, dlg.Font).Width + 24);
+                    int wCancel = Math.Max(90, TextRenderer.MeasureText(btnCancelText, dlg.Font).Width + 24);
+                    int buttonsTotalW = wOnly + wWith + wCancel + gap * 2;
+                    int clientW = Math.Max(430, buttonsTotalW + pad * 2);
+                    int textW = clientW - pad * 2;
+
+                    var titleLbl = new Label
+                    {
+                        Text = title,
+                        Left = pad,
+                        Top = 14,
+                        Width = textW,
+                        Height = tfh + 6,
+                        Font = titleFont
+                    };
+                    dlg.Controls.Add(titleLbl);
+
+                    var msgLbl = new Label
+                    {
+                        Text = message,
+                        Left = pad,
+                        Top = titleLbl.Bottom + 6,
+                        Width = textW,
+                        Height = TextRenderer.MeasureText(message, dlg.Font, new Size(textW, 10000), TextFormatFlags.WordBreak).Height + 4
+                    };
+                    dlg.Controls.Add(msgLbl);
+
+                    int btnTop = msgLbl.Bottom + 16;
+                    dlg.ClientSize = new Size(clientW, btnTop + btnH + 16);
+
+                    var btnCancel = new Button
+                    {
+                        Text = btnCancelText,
+                        Left = clientW - pad - wCancel,
+                        Top = btnTop,
+                        Width = wCancel,
+                        Height = btnH,
+                        DialogResult = DialogResult.Cancel,
+                        FlatStyle = FlatStyle.Flat,
+                        BackColor = panel,
+                        ForeColor = txt,
+                        TabIndex = 2
+                    };
+                    btnCancel.FlatAppearance.BorderSize = 0;
+
+                    var btnWithItems = new Button
+                    {
+                        Text = btnWithItemsText,
+                        Left = btnCancel.Left - gap - wWith,
+                        Top = btnTop,
+                        Width = wWith,
+                        Height = btnH,
+                        DialogResult = DialogResult.No,
+                        FlatStyle = FlatStyle.Flat,
+                        BackColor = Color.FromArgb(170, 48, 48),
+                        ForeColor = Color.White,
+                        TabIndex = 1
+                    };
+                    btnWithItems.FlatAppearance.BorderSize = 0;
+
+                    var btnOnly = new Button
+                    {
+                        Text = btnOnlyText,
+                        Left = btnWithItems.Left - gap - wOnly,
+                        Top = btnTop,
+                        Width = wOnly,
+                        Height = btnH,
+                        DialogResult = DialogResult.Yes,
+                        FlatStyle = FlatStyle.Flat,
+                        BackColor = Color.FromArgb(65, 115, 185),
+                        ForeColor = Color.White,
+                        TabIndex = 0
+                    };
+                    btnOnly.FlatAppearance.BorderSize = 0;
+
+                    dlg.Controls.Add(btnOnly);
+                    dlg.Controls.Add(btnWithItems);
+                    dlg.Controls.Add(btnCancel);
+                    dlg.AcceptButton = btnOnly;
+                    dlg.CancelButton = btnCancel;
+                    dlg.ActiveControl = btnOnly;
+
+                    dlg.Paint += (s, e) =>
+                    {
+                        using (var pen = new Pen(Color.FromArgb(120, dlg.ForeColor)))
+                        {
+                            e.Graphics.DrawRectangle(pen, 0, 0, dlg.Width - 1, dlg.Height - 1);
+                        }
+                    };
+                    GdiRegion.ApplyRoundRect(dlg, 15, 15);
+                    return owner != null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
+                }
             }
         }
 

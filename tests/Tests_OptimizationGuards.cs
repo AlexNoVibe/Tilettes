@@ -46,6 +46,7 @@ namespace WinPanel.Tests
             if (Runner.Group(filter, "TestIsWindowCoveringMonitor", TestIsWindowCoveringMonitor)) ran++;
             if (Runner.Group(filter, "TestSearchFontsAndPopupColsSettingsRoundTrip", TestSearchFontsAndPopupColsSettingsRoundTrip)) ran++;
             if (Runner.Group(filter, "TestCopyItemsAndGroupToTab", TestCopyItemsAndGroupToTab)) ran++;
+            if (Runner.Group(filter, "TestDeleteGroupOptions", TestDeleteGroupOptions)) ran++;
             return ran;
         }
 
@@ -1952,6 +1953,54 @@ namespace WinPanel.Tests
                 AppLog.OverridePath = prevLog;
                 try { Directory.Delete(tmp, true); } catch { }
             }
+        }
+
+        private static void TestDeleteGroupOptions()
+        {
+            // Null and zero-size guards
+            Runner.CheckEq("CountGroupMembers null returns 0", "0", MainForm.CountGroupMembers(null, null).ToString());
+            Runner.CheckEq("RemoveGroupFromTab null returns 0", "0", MainForm.RemoveGroupFromTab(null, null, true).ToString());
+            var nullItemsTab = new TabData { Name = "Empty", IsGridLayout = true, Items = null };
+            var zeroGrp = new TileGroup { Name = "Z", X = 0, Y = 0, W = 0, H = 0 };
+            nullItemsTab.EnsureGroups().Add(zeroGrp);
+            Runner.CheckEq("CountGroupMembers null items returns 0", "0", MainForm.CountGroupMembers(nullItemsTab, zeroGrp).ToString());
+            Runner.CheckEq("RemoveGroupFromTab null items returns 0", "0", MainForm.RemoveGroupFromTab(nullItemsTab, zeroGrp, true).ToString());
+            Runner.CheckEq("RemoveGroupFromTab null items still removes group", "0", nullItemsTab.Groups.Count.ToString());
+            var clampTab = new TabData { Name = "Clamp", IsGridLayout = true };
+            var clampGrp = new TileGroup { Name = "C", X = 2, Y = 2, W = 0, H = 0 };
+            clampTab.EnsureGroups().Add(clampGrp);
+            clampTab.Items.Add(new ShortcutItem { Name = "AtOrigin", GridX = 2, GridY = 2, Size = 1 });
+            Runner.CheckEq("CountGroupMembers clamps 0x0 to 1x1", "1", MainForm.CountGroupMembers(clampTab, clampGrp).ToString());
+
+            // Setup tab with 1 group covering X:[1..4], Y:[2..4] (W=4, H=3)
+            var tab = new TabData { Name = "Work", IsGridLayout = true };
+            var grp = new TileGroup { Name = "Dev", X = 1, Y = 2, W = 4, H = 3 };
+            tab.EnsureGroups().Add(grp);
+
+            var inside1 = new ShortcutItem { Name = "In1", GridX = 1, GridY = 2, Size = 1 }; // top-left corner inside
+            var inside2 = new ShortcutItem { Name = "In2", GridX = 4, GridY = 4, Size = 1 }; // bottom-right corner inside
+            var outsideRight = new ShortcutItem { Name = "OutR", GridX = 5, GridY = 2, Size = 1 }; // exclusive edge X=X+W
+            var outsideBottom = new ShortcutItem { Name = "OutB", GridX = 2, GridY = 5, Size = 1 }; // exclusive edge Y=Y+H
+            var outsideLeft = new ShortcutItem { Name = "OutL", GridX = 0, GridY = 3, Size = 1 };
+            tab.Items.AddRange(new[] { inside1, inside2, outsideRight, outsideBottom, outsideLeft });
+
+            Runner.CheckEq("CountGroupMembers counts only inside tiles", "2", MainForm.CountGroupMembers(tab, grp).ToString());
+
+            // Mode 1: delete group only — tiles remain untouched
+            int removedOnly = MainForm.RemoveGroupFromTab(tab, grp, false);
+            Runner.CheckEq("RemoveGroupOnly returns 0 removed items", "0", removedOnly.ToString());
+            Runner.CheckEq("RemoveGroupOnly removes group", "0", tab.Groups.Count.ToString());
+            Runner.CheckEq("RemoveGroupOnly keeps all items", "5", tab.Items.Count.ToString());
+
+            // Mode 2: delete group with shortcuts — removes only members inside the group rect
+            tab.EnsureGroups().Add(grp);
+            int removedWith = MainForm.RemoveGroupFromTab(tab, grp, true);
+            Runner.CheckEq("RemoveGroupWithItems removes 2 members", "2", removedWith.ToString());
+            Runner.CheckEq("RemoveGroupWithItems removes group", "0", tab.Groups.Count.ToString());
+            Runner.CheckEq("RemoveGroupWithItems keeps 3 outside items", "3", tab.Items.Count.ToString());
+            Runner.Check("RemoveGroupWithItems kept OutR", tab.Items.Contains(outsideRight), "");
+            Runner.Check("RemoveGroupWithItems kept OutB", tab.Items.Contains(outsideBottom), "");
+            Runner.Check("RemoveGroupWithItems kept OutL", tab.Items.Contains(outsideLeft), "");
         }
     }
 }
